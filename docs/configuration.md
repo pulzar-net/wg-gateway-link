@@ -72,6 +72,17 @@ owns `wg0`.
 | `SESSION_COOKIE` | `gwl_session` | gateway-link's cookie name toward the browser. |
 | `RECIPE_DIR` | none | Login recipes by ref (`vendor/name@1` → `vendor/name@1.json`). |
 
+## SOCKS5
+
+| Variable | Default | |
+|---|---|---|
+| `SOCKS_ENABLED` | `0` | `1`: serve SOCKS5 and the `/socks` routes (docs/socks.md). |
+| `SOCKS_HOST` | `0.0.0.0` | |
+| `SOCKS_PORT` | `1080` | |
+| `SOCKS_ADVERTISE_HOST` | none | The host callers are told to dial, returned with each grant. |
+| `SOCKS_MAX_GRANTS` | `256` | Live grants this instance holds. |
+| `SOCKS_TTL_SECONDS` | `3600` | A grant's life when the caller gives none; at most 12 hours. |
+
 ## Audit
 
 | Variable | Default | |

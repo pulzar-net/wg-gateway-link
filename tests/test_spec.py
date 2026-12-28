@@ -22,6 +22,7 @@ EXAMPLES = {
     'peer-set.json': 'wireguard.yaml#/$defs/PeerSet',
     'ui-session.json': 'sessions.yaml#/$defs/Open',
     'exec.json': 'commands.yaml#/$defs/Exec',
+    'socks-grant.json': 'socks.yaml#/$defs/Open',
 }
 
 

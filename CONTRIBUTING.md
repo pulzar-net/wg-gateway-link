@@ -11,7 +11,7 @@ pip install -e '.[test]'
 python tests/run.py            # or: python tests/run.py reach auth
 ```
 
-Python 3.11 or later. Each `tests/test_*.py` is a plain script that raises on
+Python 3.12 or later. Each `tests/test_*.py` is a plain script that raises on
 a failure; `tests/run.py` runs each in its own interpreter, because the
 service reads its configuration once at start.
 

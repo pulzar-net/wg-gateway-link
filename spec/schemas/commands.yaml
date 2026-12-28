@@ -93,4 +93,11 @@ $defs:
       tunnelUp: {type: [boolean, 'null']}
       sessionStore: {type: string, enum: [shared, process]}
       plugins: {type: array, items: {type: string}}
+      socks:
+        type: object
+        required: [enabled]
+        properties:
+          enabled: {type: boolean}
+          port: {type: [integer, 'null']}
+          grants: {type: integer}
     additionalProperties: true

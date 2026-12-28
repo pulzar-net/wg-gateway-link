@@ -46,7 +46,7 @@ from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from . import audit, credentials, device_http, ephemeral, error_page, http_api, logs, models
 from . import jar as jars
-from . import plugins, recipes, reach, tunnel_speed
+from . import plugins, recipes, reach, socks, tunnel_speed
 from . import ssh_frames as frames
 from .auth import authorized, caller
 from .credentials import CredentialError
@@ -55,6 +55,7 @@ from .reach import GATEWAY_VPN_CIDRS, HUB_ADDRESS, UnreachableHost
 from .reach import check as check_reachable
 from .ssh import (CredentialsNeeded, HostKeyMismatch, HostKeysMissing, execute, open_channel,
                   open_lan_shell, open_shell, run_command)
+from .ssh import connect as ssh_connect
 from .telnet import AutoLogin, open_lan_telnet
 
 logs.setup('wg-gateway-link', audit=('wg_gateway_link.audit',),
@@ -92,8 +93,12 @@ async def _lifespan(_app):
         await run_in_threadpool(fn)
     sweeper = threading.Thread(target=_sweep, name='session-sweeper', daemon=True)
     sweeper.start()
+    if socks.ENABLED:
+        await run_in_threadpool(socks.start)
     yield
     _sweeping.set()
+    if socks.ENABLED:
+        await run_in_threadpool(socks.stop)
     for fn in _link.shutdown:
         await run_in_threadpool(fn)
 
@@ -418,6 +423,8 @@ def health():
         'tunnelUp': ('wg0' in names) if HUB_ENABLED else None,
         'sessionStore': 'shared' if _jar.shared else 'process',
         'plugins': _plugins,
+        'socks': {'enabled': socks.ENABLED, 'port': socks.bound_port(),
+                  'grants': socks.registry.count()} if socks.ENABLED else {'enabled': False},
     }
     for fn in _link.health:
         out.update(fn())
@@ -725,6 +732,73 @@ def exec_command(gateway_id: str, body: ExecIn, request: Request):
         'stdout': base64.b64encode(out).decode(),
         'stderr': base64.b64encode(err).decode(),
     }
+
+
+# ── SOCKS5 to a site's LAN ───────────────────────────────────────────────────
+
+def _socks_only():
+    if not socks.ENABLED:
+        raise HTTPException(404, 'This instance has no SOCKS5 endpoint.')
+
+
+class SocksIn(Credentialed):
+    allow: Any = None
+    ttlSeconds: Any = None
+    maxConnections: Any = None
+
+
+@guarded.post('/gateways/{gateway_id}/socks', dependencies=[Depends(_socks_only)])
+def open_socks(gateway_id: str, body: SocksIn, request: Request):
+    """A SOCKS5 credential for this site's LAN, through its box (socks.py).
+
+    The box is signed in to now, over SSH, and the connection kept for the
+    grant's life; the credential block is used for that and dropped.
+    """
+    raw = body.model_dump()
+    try:
+        allow = socks.parse_allow(body.allow)
+        ttl = _seconds(body.ttlSeconds, 60, socks.MAX_TTL) or socks.DEFAULT_TTL
+        limit = _seconds(body.maxConnections, 1, socks.MAX_CONNECTIONS) or socks.DEFAULT_CONNECTIONS
+        target = _target(raw)
+    except socks.Refused as e:
+        return JSON({'error': str(e)}, status_code=400)
+    except UnreachableHost as e:
+        return JSON({'error': str(e)}, status_code=409)
+    who = getattr(request.state, 'caller', None)
+    credential = _ssh_credential(raw, gateway_id, 'socks', who,
+                                 f"{target['mgmt_host']}:{target['mgmt_ssh_port']}")
+    try:
+        client = ssh_connect(target, credential=credential)
+    except OSError as e:
+        log.warning('ssh connect to %s failed: %s', target['mgmt_host'], e)
+        return JSON({'error': _NO_ANSWER}, status_code=502)
+    grant = socks.Grant(gateway_id, who, target['mgmt_host'], allow, ttl, limit,
+                        credentials.parse_context(raw.get('audit')), client)
+    try:
+        socks.registry.add(grant)
+    except socks.Refused as e:
+        client.close()
+        return JSON({'error': str(e)}, status_code=503)
+    audit.emit('socks.grant', gatewayId=gateway_id, grant=audit.session_tag(grant.id), caller=who,
+               box=target['mgmt_host'], allow=[str(n) for n, _ in allow], ttl=ttl,
+               context=grant.context or None)
+    answer = {'grantId': grant.id, 'username': grant.id, 'password': grant.password,
+              'port': socks.bound_port(), 'expiresAt': int(grant.expires),
+              'maxConnections': limit}
+    if socks.ADVERTISE_HOST:
+        answer['host'] = socks.ADVERTISE_HOST
+    return answer
+
+
+@guarded.delete('/gateways/{gateway_id}/socks/{grant_id}', dependencies=[Depends(_socks_only)])
+def close_socks(gateway_id: str, grant_id: str, request: Request):
+    """End a grant: its credential stops working and its connections close."""
+    grant = socks.registry.get(grant_id)
+    if grant is None or grant.gateway_id != gateway_id:
+        return JSON({'error': 'No such grant.'}, status_code=404)
+    socks.registry.remove(grant_id)
+    closed = socks.end(grant, 'closed', getattr(request.state, 'caller', None))
+    return {'closed': True, 'connections': closed}
 
 
 # ── device web UI ────────────────────────────────────────────────────────────

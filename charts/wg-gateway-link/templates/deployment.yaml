@@ -181,6 +181,10 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
+            {{- if .Values.socks.enabled }}
+            - name: socks
+              containerPort: {{ .Values.socks.port }}
+            {{- end }}
           env:
             - name: LOG_LEVEL
               value: {{ .Values.logLevel | quote }}
@@ -292,6 +296,18 @@ spec:
             {{- with .Values.errors.productName }}
             - name: PRODUCT_NAME
               value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.socks.enabled }}
+            - name: SOCKS_ENABLED
+              value: "1"
+            - name: SOCKS_PORT
+              value: {{ .Values.socks.port | quote }}
+            - name: SOCKS_ADVERTISE_HOST
+              value: {{ .Values.socks.advertiseHost | default (printf "%s.%s.svc" $full .Release.Namespace) | quote }}
+            - name: SOCKS_MAX_GRANTS
+              value: {{ .Values.socks.maxGrants | quote }}
+            - name: SOCKS_TTL_SECONDS
+              value: {{ .Values.socks.ttlSeconds | quote }}
             {{- end }}
             {{- with .Values.plugins }}
             - name: GATEWAY_LINK_PLUGINS

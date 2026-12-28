@@ -95,6 +95,9 @@ def _context(value):
     return out
 
 
+parse_context = _context
+
+
 def parse(block, allowed=KINDS, context=None):
     """A Credential from a request's block, or CredentialError. None when the
     block is absent."""

@@ -297,6 +297,16 @@ def _authenticate(gateway, ask, credential, username, host, dial):
     raise CredentialsNeeded('Could not authenticate.')          # unreachable
 
 
+def connect(gateway, credential=None):
+    """A signed-in client for callers that keep the connection (socks.py).
+    Never asks a person: CredentialsNeeded when nothing else gets in."""
+    client = _connect(gateway, credential=credential)
+    transport = client.get_transport()
+    if transport is not None:
+        transport.set_keepalive(30)
+    return client
+
+
 def run_command(gateway, command, credential=None):
     """Run one command. Returns (combined output, exit status)."""
     client = _connect(gateway, credential=credential)

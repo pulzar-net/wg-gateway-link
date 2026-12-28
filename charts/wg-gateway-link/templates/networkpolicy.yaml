@@ -18,6 +18,14 @@ spec:
         - protocol: TCP
           port: {{ $.Values.service.port }}
     {{- end }}
+    {{- if .Values.socks.enabled }}
+    {{- with (.Values.socks.callers | default .Values.networkPolicy.callers) }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.socks.port }}
+    {{- end }}
+    {{- end }}
     {{- with .Values.networkPolicy.nodeBridge }}
     # Kubelet probes come from the node's bridge address.
     - from:

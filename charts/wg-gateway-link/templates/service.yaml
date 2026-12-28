@@ -10,6 +10,11 @@ spec:
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
+    {{- if .Values.socks.enabled }}
+    - name: socks
+      port: {{ .Values.socks.port }}
+      targetPort: socks
+    {{- end }}
 {{- if .Values.wireguard.enabled }}
 ---
 # The hub's public face: UDP only. Everything else stays cluster-internal.

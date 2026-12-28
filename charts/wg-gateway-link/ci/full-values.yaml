@@ -39,6 +39,10 @@ errors:
   header: X-Console-Error
   productName: the console
 plugins: [example_plugin]
+socks:
+  enabled: true
+  callers:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: composer}}
 extraEnv:
   - {name: EXAMPLE, value: "1"}
 extraContainers:
