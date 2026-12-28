@@ -48,6 +48,7 @@ from pathlib import Path
 
 import re2
 import requests
+import urllib3
 from requests.auth import HTTPDigestAuth
 
 from . import device_http, jar
@@ -459,6 +460,11 @@ class Device:
                 if time.monotonic() > deadline:
                     raise RecipeError('The device answered too slowly.')
             body = b''.join(chunks)[:MAX_BODY]
+        except urllib3.exceptions.ReadTimeoutError:
+            # urllib3's own, from the body: as requests' kind, which callers handle.
+            raise requests.ReadTimeout('The device stopped answering mid-body.') from None
+        except urllib3.exceptions.HTTPError as e:
+            raise requests.ConnectionError(f'The device broke off its answer ({type(e).__name__}).') from None
         finally:
             response.close()
         set_cookies = response.raw.headers.getlist('Set-Cookie') if hasattr(

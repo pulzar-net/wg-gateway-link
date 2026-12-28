@@ -85,6 +85,15 @@ class Device(BaseHTTPRequestHandler):
                 return self._send(200, b'ok')
             return self._send(401, headers=[(
                 'WWW-Authenticate', 'Digest realm="dev", nonce="n0nce", qop="auth", algorithm=MD5')])
+        if self.path == '/broken':
+            # Promises more than it sends, then hangs up mid-body.
+            self.send_response(200)
+            self.send_header('Content-Length', '100000')
+            self.end_headers()
+            self.wfile.write(b'<html>half')
+            self.wfile.flush()
+            self.close_connection = True
+            return None
         if self.path.startswith('/api/status'):
             if cookies.get('SID') != 'abc':
                 return self._send(401)
@@ -232,6 +241,18 @@ def test_plain_form_basic_and_digest():
     page = client.get('/gateways/g1/ui/digest/page',
                       headers={**HEADERS, 'X-Gateway-Session': digest.json()['sessionId']})
     assert page.status_code == 200, page.status_code
+
+
+def test_a_device_breaking_off_mid_body_is_dropped_and_audited():
+    """urllib3 raises its own errors from a body read, not requests': a
+    sign-in that broke mid-answer was a 500 with no audit event."""
+    before = len(audit.sink)
+    broken = {'recipe': 1, 'kind': 'form', 'steps': [{'method': 'GET', 'path': '/broken'}]}
+    answer = open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
+                           'recipeDocument': broken})
+    assert answer.status_code == 502, (answer.status_code, answer.text)
+    uses = [e for e in audit.sink[before:] if e['event'] == 'credential.use']
+    assert [e['result'] for e in uses] == ['error'], uses
 
 
 def test_the_secret_is_nowhere():
