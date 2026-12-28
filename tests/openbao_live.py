@@ -96,7 +96,7 @@ def run(addr, key, work):
     with open(token_file, 'w') as handle:
         handle.write(cleaner['auth']['client_token'])
 
-    os.environ.update({'OPENBAO_ADDR': addr, 'GRANT_AUDIENCE': AUDIENCE,
+    os.environ.update({'OPENBAO_ADDR': addr, 'OPENBAO_ALLOW_HTTP': '1', 'GRANT_AUDIENCE': AUDIENCE,
                        'GRANT_ISSUERS': ISSUER, 'OPENBAO_CLEANER_TOKEN_FILE': token_file})
     sys.path.insert(0, os.path.join(REPO, 'src'))
     from wg_gateway_link import credentials, jar, openbao

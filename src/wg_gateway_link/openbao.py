@@ -57,6 +57,8 @@ K8S_MOUNT = os.getenv('OPENBAO_K8S_MOUNT', 'kubernetes').strip()
 SA_TOKEN = '/var/run/secrets/kubernetes.io/serviceaccount/token'
 AUDIENCE = os.getenv('GRANT_AUDIENCE', '').strip()
 ISSUERS = {i.strip() for i in os.getenv('GRANT_ISSUERS', '').split(',') if i.strip()}
+# Grants and secrets cross the network to OpenBao: plain http only when said.
+ALLOW_HTTP = os.getenv('OPENBAO_ALLOW_HTTP', '').strip().lower() in ('1', 'true', 'yes')
 
 MAX_LIFE = 120
 LEEWAY = 5
@@ -75,6 +77,11 @@ class GrantError(ValueError):
 
 def enabled():
     return bool(ADDR)
+
+
+def _secure():
+    if ADDR.lower().startswith('http://') and not ALLOW_HTTP:
+        raise GrantError('OPENBAO_ADDR is plain http; use https, or set OPENBAO_ALLOW_HTTP.')
 
 
 def _b64(part):
@@ -122,14 +129,14 @@ def check(claims, *, gateway_id, use, label=None, now=None):
     if exp <= now - LEEWAY or nbf > now + LEEWAY or iat > now + LEEWAY:
         raise GrantError('The grant is not valid now.')
     for name in ('tenant', 'credential'):
-        if not isinstance(claims[name], str) or not _SEGMENT.match(claims[name]):
+        if not isinstance(claims[name], str) or not _SEGMENT.fullmatch(claims[name]):
             raise GrantError(f'The grant\'s {name} is not an id.')
-    if not isinstance(claims['jti'], str) or not _JTI.match(claims['jti']):
+    if not isinstance(claims['jti'], str) or not _JTI.fullmatch(claims['jti']):
         raise GrantError('The grant\'s jti is not an id.')
-    device = claims['device']
-    wanted = {gateway_id, f'{gateway_id}/{label}'} if label else {gateway_id}
-    if device not in wanted and not (label is None and isinstance(device, str)
-                                     and device.startswith(f'{gateway_id}/')):
+    # Exactly the device called: the gateway itself, or with a label the one
+    # device behind it, never one for the other.
+    wanted = f'{gateway_id}/{label}' if label else gateway_id
+    if claims['device'] != wanted:
         raise GrantError('The grant is for another device.')
 
 
@@ -143,6 +150,7 @@ def describe(claims):
 
 def _client(token=None):
     import hvac
+    _secure()
     return hvac.Client(url=ADDR, token=token, verify=CA_CERT, timeout=10)
 
 

@@ -186,7 +186,8 @@ def _context(value):
 parse_context = _context
 
 
-def parse(block, allowed=KINDS, context=None, *, gateway_id=None, label=None, use=None):
+def parse(block, allowed=KINDS, context=None, *, gateway_id=None, label=None, use=None,
+          lan=False):
     """A Credential from a request's block, or CredentialError. None when the
     block is absent. A grant is checked here and claimed once; it is
     redeemed when the secret is first read."""
@@ -210,6 +211,8 @@ def parse(block, allowed=KINDS, context=None, *, gateway_id=None, label=None, us
         raise CredentialError('Send a grant or a secret, not both.')
     use = use or use_of(kind)
     if grant is not None:
+        if lan and not label:
+            raise CredentialError("A grant for a device behind the gateway needs the device's label.")
         if not openbao.enabled():
             raise CredentialError('This service redeems no grants (OPENBAO_ADDR).')
         try:
