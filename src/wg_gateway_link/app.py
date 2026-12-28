@@ -46,7 +46,7 @@ from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from . import audit, credentials, device_http, ephemeral, error_page, http_api, logs, models
 from . import jar as jars
-from . import plugins, recipes, reach, socks, tunnel_speed
+from . import openbao, plugins, recipes, reach, socks, tunnel_speed
 from . import ssh_frames as frames
 from .auth import authorized, caller
 from .credentials import CredentialError
@@ -73,18 +73,30 @@ HUB_ENABLED = os.getenv('WIREGUARD_HUB', '1') != '0'
 TUI_COMMAND = os.getenv('GATEWAY_TUI_COMMAND', '').strip()
 
 _jar = jars.Jar()
+credentials.once = _jar.once
 _sweeping = threading.Event()
 
 
 def _sweep():
     """Sign idle sessions out of their devices, so a device with few session
     slots gets them back."""
+    rounds = 0
     while not _sweeping.wait(15):
+        rounds += 1
         try:
             for _name, record in _jar.idle_expired():
                 _sign_out(record, 'idle')
         except Exception:  # noqa: BLE001 -- the store away; next round
             log.warning('session sweep failed', exc_info=True)
+        # Identity records a grant login left (each is removed at once; this
+        # takes what a crash between login and removal left), every 10 minutes.
+        if rounds % 40 == 0 and openbao.enabled() and openbao.cleaner.configured():
+            try:
+                removed = openbao.cleaner.sweep()
+                if removed:
+                    log.info('removed %d identity records left by grant logins', removed)
+            except Exception as e:  # noqa: BLE001 -- OpenBao away; next round
+                log.warning('identity sweep failed: %s', type(e).__name__)
 
 
 @contextlib.asynccontextmanager
@@ -430,6 +442,7 @@ def health():
         'tunnelUp': ('wg0' in names) if HUB_ENABLED else None,
         'sessionStore': 'shared' if _jar.shared else 'process',
         'plugins': _plugins,
+        'openbao': {'enabled': openbao.enabled(), 'cleaner': openbao.cleaner.configured()},
         'socks': {'enabled': socks.ENABLED, 'port': socks.bound_port(),
                   'grants': socks.registry.count()} if socks.ENABLED else {'enabled': False},
     }
@@ -636,7 +649,7 @@ guarded.include_router(hub)
 def _ssh_credential(body, gateway_id, purpose, who, target):
     """The body's ssh-key or ssh-password block, bound to its audit event."""
     credential = credentials.parse(body.get('credential'), allowed=credentials.SSH_KINDS,
-                                   context=body.get('audit'))
+                                   context=body.get('audit'), gateway_id=gateway_id)
     if credential is not None:
         audit.binder(credential, purpose=purpose, gateway_id=gateway_id, caller=who,
                      target=target)
@@ -891,7 +904,7 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
     idle = _seconds(body.idleSeconds, jars.MIN_IDLE, jars.MAX_IDLE)
     ttl = _seconds(body.ttlSeconds, 60, jars.MAX_TTL)
     credential = credentials.parse(raw.get('credential'), allowed=credentials.HTTP_KINDS,
-                                   context=raw.get('audit'))
+                                   context=raw.get('audit'), gateway_id=gateway_id)
     if credential is None:
         return JSON({'error': 'A credential is required.'}, status_code=400)
     where = _jar_target(target, port)
@@ -917,15 +930,23 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
     finally:
         credential.drop()
 
+    grant = credential.grant_claims
     record = {'gatewayId': gateway_id, 'caller': who, 'target': where, 'kind': credential.kind,
               'cookies': signed.cookies, 'auth': signed.auth, 'inject': signed.inject,
-              'logout': signed.logout, 'var': signed.var, 'context': credential.context}
+              'logout': signed.logout, 'var': signed.var, 'context': credential.context,
+              'person': grant.get('sub'), 'tenant': grant.get('tenant'), 'sid': grant.get('sid')}
     if signed.idle and not idle:
         idle = signed.idle
+    # Basic and digest keep the device's credential sealed in the record, as
+    # the device wants it on every request: such a session is kept short.
+    sealed = credential.kind in ('basic', 'digest')
+    if sealed:
+        ttl = min(ttl or jars.SEALED_TTL, jars.SEALED_TTL)
     session_id, stored = await run_in_threadpool(_jar.create, record, idle, ttl)
     credential.report('ok', session_id=session_id)
     audit.emit('session.open', gatewayId=gateway_id, caller=who,
                session=audit.session_tag(session_id), kind=credential.kind,
+               person=record['person'], tenant=record['tenant'], sealedCredential=sealed or None,
                context=credential.context or None)
     return {
         'sessionId': session_id,
@@ -942,9 +963,10 @@ def _sign_out(record, why, who=None, session_id=None):
         device = recipes.Device(_base_url(record['target']), record['target'].get('verify'),
                                 cookies=record.get('cookies'))
         signed_out = recipes.sign_out(record, device)
-    except (device_http.NoConsoleCA, requests.RequestException, KeyError) as e:
+    except (device_http.NoConsoleCA, requests.RequestException, recipes.RecipeError, KeyError) as e:
         log.info('sign-out of %s failed: %s', record.get('gatewayId'), type(e).__name__)
     audit.emit('session.close', gatewayId=record.get('gatewayId'), caller=who,
+               person=record.get('person'), tenant=record.get('tenant'),
                session=audit.session_tag(session_id) if session_id else None, reason=why,
                signedOut=signed_out, context=record.get('context') or None)
     return signed_out
@@ -1456,7 +1478,7 @@ def lan_shell(ws, gateway_id):
         _red(ws, 'Unauthorized')
         return
     try:
-        spec = _lan_shell_spec(ws.receive(timeout=15))
+        spec = _lan_shell_spec(ws.receive(timeout=15), gateway_id)
     except (UnreachableHost, CredentialError, TypeError, ValueError, AttributeError) as e:
         _red(ws, e)
         return
@@ -1503,13 +1525,13 @@ def _forward(body, what):
     return host, port, label or host
 
 
-def _lan_shell_spec(message):
+def _lan_shell_spec(message, gateway_id=None):
     """lan_shell's first message, checked: it may dial a forward port on a
     reachable tunnel address and nothing else, as the TCP socket may."""
     body = _first_message(message)
     host, port, label = _forward(body, 'A LAN client')
     credential = credentials.parse(body.get('credential'), allowed=credentials.SSH_KINDS,
-                                   context=body.get('audit'))
+                                   context=body.get('audit'), gateway_id=gateway_id, label=label)
     user = body.get('user')
     if credential is not None and credential.username:
         user = credential.username
@@ -1528,7 +1550,7 @@ def lan_telnet(ws, gateway_id):
         _red(ws, 'Unauthorized')
         return
     try:
-        spec = _lan_telnet_spec(ws.receive(timeout=15))
+        spec = _lan_telnet_spec(ws.receive(timeout=15), gateway_id)
     except (UnreachableHost, CredentialError, recipes.RecipeError, TypeError, ValueError,
             AttributeError) as e:
         _red(ws, e)
@@ -1552,13 +1574,13 @@ def lan_telnet(ws, gateway_id):
         log.info('lan telnet closed through %s', gateway_id)
 
 
-def _lan_telnet_spec(message):
+def _lan_telnet_spec(message, gateway_id=None):
     """lan_telnet's first message, checked as lan_shell's is."""
     body = _first_message(message)
     host, port, label = _forward(body, 'A LAN client')
     spec = {'host': host, 'port': port, 'label': label}
     credential = credentials.parse(body.get('credential'), allowed=('telnet',),
-                                   context=body.get('audit'))
+                                   context=body.get('audit'), gateway_id=gateway_id, label=label)
     if credential is not None:
         spec['login'] = AutoLogin(credential, recipes.telnet_prompts(credential))
     return spec

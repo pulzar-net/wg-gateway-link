@@ -68,3 +68,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
       name: {{ .ref.name | quote }}
       key: {{ .ref.key | quote }}
 {{- end -}}
+
+{{/* The cleaner signs in to OpenBao with this release's service account. */}}
+{{- define "gwl.k8sCleaner" -}}
+{{- if and .Values.openbao.addr .Values.openbao.cleaner.kubernetesRole }}true{{ end }}
+{{- end }}

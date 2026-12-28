@@ -1,0 +1,112 @@
+{{- if .Values.openbao.configure.enabled }}
+{{- $c := .Values.openbao.configure }}
+{{- if not .Values.openbao.addr }}{{ fail "openbao.configure needs openbao.addr" }}{{ end }}
+{{- if not $c.tokenSecret.name }}{{ fail "openbao.configure needs openbao.configure.tokenSecret.name" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "gwl.fullname" . }}-openbao
+  labels: {{- include "gwl.labels" . | nindent 4 }}
+data:
+  apply.sh: |
+{{ .Files.Get "files/openbao/apply.sh" | indent 4 }}
+  {{- range $path, $_ := .Files.Glob "files/openbao/policies/*.hcl" }}
+  {{ base $path }}: |
+{{ $.Files.Get $path | indent 4 }}
+  {{- end }}
+---
+# OpenBao's side of grants, applied on every install and upgrade: KV mount,
+# JWT auth, policies, roles, and the cleaner's kubernetes role.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "gwl.fullname" . }}-openbao
+  labels: {{- include "gwl.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      # Not the app's selector labels: no Service or policy of the app's picks it.
+      labels:
+        app.kubernetes.io/name: {{ include "gwl.name" . }}-openbao-configure
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.runAsUser }}
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: configure
+          image: {{ $c.image | quote }}
+          command: ["sh", "/openbao/apply.sh"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: POLICY_DIR
+              value: /openbao
+            - name: BAO_ADDR
+              value: {{ .Values.openbao.addr | quote }}
+            {{- if .Values.openbao.caCert.name }}
+            - name: BAO_CACERT
+              value: /etc/openbao-ca/ca.crt
+            {{- end }}
+            {{- include "gwl.secretEnv" (dict "env" "BAO_TOKEN" "ref" $c.tokenSecret) | nindent 12 }}
+            - name: GRANT_ISSUER
+              value: {{ required "openbao.configure.grantIssuer is required" $c.grantIssuer | quote }}
+            - name: GRANT_AUDIENCE
+              value: {{ required "openbao.grantAudience is required" .Values.openbao.grantAudience | quote }}
+            - name: GRANT_JWKS_URL
+              value: {{ required "openbao.configure.grantJwksUrl is required" $c.grantJwksUrl | quote }}
+            - name: KV_MOUNT
+              value: {{ .Values.openbao.kvMount | quote }}
+            - name: JWT_MOUNT
+              value: {{ .Values.openbao.jwtMount | quote }}
+            - name: GRANT_ROLE
+              value: {{ .Values.openbao.grantRole | quote }}
+            - name: ROTATE_ROLE
+              value: {{ .Values.openbao.rotateRole | quote }}
+            - name: TOKEN_TTL
+              value: {{ $c.tokenTtl | quote }}
+            {{- if include "gwl.k8sCleaner" . }}
+            - name: K8S_AUTH
+              value: "1"
+            - name: K8S_MOUNT
+              value: {{ .Values.openbao.cleaner.kubernetesMount | quote }}
+            - name: K8S_SERVICE_ACCOUNT
+              value: {{ include "gwl.fullname" . }}
+            - name: K8S_NAMESPACE
+              value: {{ .Release.Namespace }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - name: script
+              mountPath: /openbao
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.openbao.caCert.name }}
+            - name: openbao-ca
+              mountPath: /etc/openbao-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: script
+          configMap: {name: {{ include "gwl.fullname" . }}-openbao}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 8Mi}
+        {{- with .Values.openbao.caCert.name }}
+        - name: openbao-ca
+          secret:
+            secretName: {{ . }}
+            items: [{key: {{ $.Values.openbao.caCert.key }}, path: ca.crt}]
+        {{- end }}
+{{- end }}

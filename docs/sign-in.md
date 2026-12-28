@@ -1,21 +1,24 @@
 # Signing in to devices
 
-The caller sends a credential with the request that needs it. gateway-link
-uses it once, drops it, and never logs or returns it. What it keeps is the
+The caller sends a credential block with the request that needs it. The block
+carries a grant, not the secret: gateway-link redeems it at OpenBao for the
+one stored credential it names (docs/openbao.md), uses that once, drops it,
+and never logs or returns it. What it keeps is the
 device's answer: cookies, a token a recipe extracted.
 
 The exception is HTTP basic and digest: the device asks for them on every
 request, so the header (basic) or the username and password (digest) stay in
-the sealed session record until the session ends, and are gone with it. Use a
-form recipe where the device offers a session cookie.
+the sealed session record until the session ends, and are gone with it. Such
+a session lives at most SESSION_SEALED_TTL_SECONDS (15 minutes by default),
+and its `session.open` event says `sealedCredential: true`. Use a form recipe
+where the device offers a session cookie.
 
 ## The credential block
 
 ```json
 {
   "kind": "form",
-  "username": "admin",
-  "secret": "…",
+  "grant": "<the product's signed grant>",
   "recipe": "acme/router@1",
   "recipeDocument": { "recipe": 1, "…": "…" },
   "form": { "path": "/login", "usernameField": "user", "passwordField": "pass" }
@@ -30,6 +33,10 @@ form recipe where the device offers a session cookie.
 | `ssh-key` | shells, status, restart, exec | A private key (Ed25519, ECDSA or RSA, OpenSSH or PEM). |
 | `ssh-password` | the same | Offered only after every key, and on keyboard-interactive. |
 | `telnet` | `lan-telnet` | Typed on the login and password prompts, once each. |
+
+`kind` must be the stored credential's kind. `username` and `recipe`, when
+unset, are the stored credential's. Without OpenBao, and only with
+CREDENTIAL_INLINE_SECRETS=1, a block may carry `username` and `secret` itself.
 
 An `audit` object beside the credential (ticket, technician, anything) is
 copied into the audit events for that use.
@@ -77,9 +84,12 @@ Each is a JSON log line on the `wg_gateway_link.audit` logger, and a POST to
 ```json
 {"event": "credential.use", "at": "2026-12-28T15:04:05Z", "kind": "form",
  "purpose": "ui-session", "result": "ok", "gatewayId": "…", "caller": "console",
- "target": "100.96.0.9:443", "session": "3f2a…", "context": {"ticket": "T-1"}}
+ "target": "100.96.0.9:443", "session": "3f2a…", "context": {"ticket": "T-1"},
+ "person": "person-7", "tenant": "dealer-17", "credential": "hub-admin",
+ "grant": "<jti>", "issuer": "https://console.example", "device": "…", "use": "web"}
 ```
 
 `result` is `ok`, `refused` or `error`. `session.open` and `session.close`
-(with `reason`: `closed` or `idle`, and `signedOut`) follow a UI session.
+(with `reason`: `closed` or `idle`, and `signedOut`) follow a UI session,
+naming the grant's `person` and `tenant`.
 `session` is a short hash of the id, never the id.

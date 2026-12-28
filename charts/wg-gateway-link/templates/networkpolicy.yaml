@@ -57,6 +57,12 @@ spec:
         - protocol: UDP
           port: {{ .Values.wireguard.listenPort }}
     {{- end }}
+    {{- with .Values.networkPolicy.openbao }}
+    - to: {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.networkPolicy.openbaoPort }}
+    {{- end }}
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

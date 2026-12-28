@@ -13,6 +13,8 @@ named by a short digest, which is enough to tie its events together.
      "result": "ok" | "refused" | "error", "gatewayId": "...",
      "caller": "<client id>", "target": "100.96.0.7:443",
      "recipe": "vendor/model@1", "session": "a1b2c3d4e5f6",
+     "person": "...", "tenant": "...", "credential": "...", "grant": "<jti>",
+     "issuer": "...", "device": "...", "use": "web" | "shell" | "rotate",
      "context": {"actor": "...", ...}, "at": "2026-12-28T10:00:00Z"}
 """
 
@@ -81,10 +83,12 @@ def emit(event, **fields):
 
 def credential_use(credential, *, purpose, result, gateway_id, caller=None, target=None,
                    session=None, detail=None):
+    # The grant's person, tenant, credential and jti (as `grant`), issuer,
+    # device and use; the recipe. Never the grant itself.
+    fields = credential.audit_fields()
     emit('credential.use', kind=credential.kind, purpose=purpose, result=result,
-         gatewayId=gateway_id, caller=caller, target=target,
-         recipe=credential.recipe or ('inline' if credential.recipe_document else None),
-         session=session_tag(session), detail=detail, context=credential.context or None)
+         gatewayId=gateway_id, caller=caller, target=target, session=session_tag(session),
+         detail=detail, context=credential.context or None, **fields)
 
 
 def binder(credential, *, purpose, gateway_id, caller=None, target=None, session=None):
