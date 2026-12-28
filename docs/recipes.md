@@ -40,7 +40,7 @@ inline recipe, `password` is secret and `username` is not.
 
 A secret never goes in a step's path or a `check`, `logout` or session
 header, and a session holding one is refused. Neither may what a template
-made of it reads back: `basic:`, `b64:` and `urlenc:` of a secret count as
+made of it reads back: `basic:`, `b64:`, `urlenc:` and `json:` of a secret count as
 the secret; a digest (`md5hex:`, `sha1hex:`, `sha256hex:`) does not. What a
 module reads of a device's answer has every such value replaced by
 `[credential]`, and so has every error.
@@ -73,7 +73,8 @@ module reads of a device's answer has every such value replaced by
   captured values only.
 - Templates: `{{credential.<name>}}`, `{{var.<captured>}}`,
   `{{basic:<user>:<password>}}` (a Basic `Authorization` value), and
-  `md5hex:`, `sha1hex:`, `sha256hex:`, `b64:`, `urlenc:` before
+  `md5hex:`, `sha1hex:`, `sha256hex:`, `b64:`, `urlenc:`, `json:` (a JSON
+  string's inside, without the quotes: `"{{json:credential.password}}"`) before
   space-separated terms (`credential.x`, `var.x`, `'literal'`), nestable:
   `{{md5hex:credential.username ':' var.realm ':' credential.password}}`.
 - `capture`: from the `body` between `after` and `before`, `json` at a
