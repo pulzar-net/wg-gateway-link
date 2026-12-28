@@ -347,6 +347,34 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {description: No such session for this gateway., content: {application/json: {schema: {$ref: schemas/common.yaml#/$defs/Error}}}}
 
+  /product-sessions/{sid}/end:
+    parameters:
+      - name: sid
+        in: path
+        required: true
+        description: The person's session at the product, as its grants' `sid` claim names it.
+        schema: {type: string, minLength: 1, maxLength: 256}
+    post:
+      tags: [Web UI]
+      operationId: endProductSession
+      summary: End every device web UI session opened with this product session's grants
+      description: >
+        Each session ends as a DELETE of it does, signing out of the device
+        where the recipe knows how, with session.close reason `ended`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/sessions.yaml#/$defs/ProductSessionEnd}
+      responses:
+        '200':
+          description: Ended (none, when no session carried it).
+          content:
+            application/json:
+              schema: {$ref: schemas/sessions.yaml#/$defs/ProductSessionEnded}
+        '400': {$ref: '#/components/responses/Malformed'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
   /gateways/{gatewayId}/ui/{path}:
     parameters:
       - {$ref: '#/components/parameters/GatewayId'}

@@ -43,3 +43,16 @@ $defs:
     properties:
       closed: {const: true}
       signedOut: {type: boolean, description: Whether the device's own logout ran and was answered.}
+
+  ProductSessionEnd:
+    type: object
+    properties:
+      issuer: {type: string, maxLength: 512, description: "The grants' `iss`: a sid is the issuer's own."}
+    additionalProperties: false
+
+  ProductSessionEnded:
+    type: object
+    required: [ended, signedOut]
+    properties:
+      ended: {type: integer, minimum: 0, description: The device sessions ended.}
+      signedOut: {type: integer, minimum: 0, description: Of those, the ones whose device logout ran and was answered.}

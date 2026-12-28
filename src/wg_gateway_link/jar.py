@@ -107,6 +107,7 @@ class _Memory:
         self._data = {}
         self._idle = {}
         self._once = {}
+        self._tags = {}
         self._lock = threading.RLock()
 
     def get(self, key):
@@ -141,6 +142,23 @@ class _Memory:
 
     def lock(self, key):
         return self._lock
+
+    def tag(self, key, member, ex):
+        with self._lock:
+            members, until = self._tags.get(key, (set(), 0))
+            self._tags[key] = (members | {member}, max(until, time.time() + ex))
+
+    def tagged(self, key):
+        with self._lock:
+            members, until = self._tags.get(key, (set(), 0))
+            if until < time.time():
+                self._tags.pop(key, None)
+                return []
+            return sorted(members)
+
+    def untag(self, key):
+        with self._lock:
+            self._tags.pop(key, None)
 
     def once(self, key, ex):
         with self._lock:
@@ -183,6 +201,18 @@ class _Redis:
 
     def lock(self, key):
         return self._r.lock(f'{key}:lock', timeout=10, blocking_timeout=5)
+
+    def tag(self, key, member, ex):
+        self._r.sadd(key, member)
+        # The longest life of any member (no EXPIRE GT before Redis 7).
+        if self._r.ttl(key) < ex:
+            self._r.expire(key, ex)
+
+    def tagged(self, key):
+        return sorted(m.decode() if isinstance(m, bytes) else m for m in self._r.smembers(key))
+
+    def untag(self, key):
+        self._r.delete(key)
 
     def once(self, key, ex):
         return bool(self._r.set(key, b'1', nx=True, ex=ex))
@@ -235,14 +265,23 @@ class Jar:
         self._store.set(name, self._seal(name, record), ex=max(1, int(idle_deadline - now) + GRACE))
         self._store.idle_at(name, idle_deadline)
 
-    def create(self, record, idle=None, ttl=None):
-        """Store a new session; its id, which only the caller ever holds."""
+    def _tag_key(self, tag):
+        digest = hmac.new(self._name_key, tag.encode(), hashlib.sha256).hexdigest()
+        return f'{PREFIX}:t:{digest}'
+
+    def create(self, record, idle=None, ttl=None, tags=()):
+        """Store a new session; its id, which only the caller ever holds.
+        `tags` (a product session, say) find it again for end_tagged; the
+        store keeps them as keyed digests, and the record's name, never the id."""
         idle = min(max(int(idle or DEFAULT_IDLE), MIN_IDLE), MAX_IDLE)
         ttl = min(max(int(ttl or DEFAULT_TTL), idle), MAX_TTL)
         now = time.time()
         record = {**record, 'idle': idle, 'created': now, 'expires': now + ttl}
         session_id = new_id()
-        self._put(self._name(session_id), record)
+        name = self._name(session_id)
+        self._put(name, record)
+        for tag in tags:
+            self._store.tag(self._tag_key(tag), name, ttl + GRACE)
         return session_id, record
 
     def get(self, session_id, touch=True):
@@ -294,6 +333,20 @@ class Jar:
             record = self._open(name, self._store.get(name))
             self._store.delete(name)
         return record
+
+    def end_tagged(self, tag):
+        """(name, record) for every live session created with `tag`, each
+        taken out of the store."""
+        key = self._tag_key(tag)
+        out = []
+        for name in self._store.tagged(key):
+            with self._store.lock(name):
+                record = self._open(name, self._store.get(name))
+                self._store.delete(name)
+            if record is not None:
+                out.append((name, record))
+        self._store.untag(key)
+        return out
 
     def idle_expired(self):
         """(name, record) for sessions past their idle deadline, taken out of

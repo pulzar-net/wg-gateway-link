@@ -937,13 +937,15 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
               'cookies': signed.cookies, 'auth': signed.auth, 'headers': signed.headers,
               'logout': signed.logout, 'var': signed.var, 'expired': signed.expired,
               'context': credential.context,
-              'person': grant.get('sub'), 'tenant': grant.get('tenant'), 'sid': grant.get('sid')}
+              'person': grant.get('sub'), 'tenant': grant.get('tenant'), 'sid': grant.get('sid'),
+              'issuer': grant.get('iss')}
     # Basic and digest keep the device's credential sealed in the record, as
     # the device wants it on every request: such a session is kept short.
     sealed = credential.kind in ('basic', 'digest')
     if sealed:
         ttl = min(ttl or jars.SEALED_TTL, jars.SEALED_TTL)
-    session_id, stored = await run_in_threadpool(_jar.create, record, idle, ttl)
+    tags = [_product_session(record['issuer'], record['sid'])] if record['sid'] else []
+    session_id, stored = await run_in_threadpool(_jar.create, record, idle, ttl, tags)
     credential.report('ok', session_id=session_id)
     audit.emit('session.open', gatewayId=gateway_id, caller=who,
                session=audit.session_tag(session_id), kind=credential.kind,
@@ -1003,6 +1005,30 @@ def _device_ended(session_id, who):
                    person=record.get('person'), tenant=record.get('tenant'),
                    session=audit.session_tag(session_id), reason='expired', signedOut=False,
                    context=record.get('context') or None)
+
+
+def _product_session(issuer, sid):
+    return f'product-session\n{issuer or ""}\n{sid}'
+
+
+class ProductSessionEnd(Model):
+    issuer: Any = None
+
+
+@guarded.post('/product-sessions/{sid}/end')
+async def end_product_session(sid: str, body: ProductSessionEnd, request: Request):
+    """The person's session at the product ended: end every device web UI
+    session opened with a grant carrying this `sid` (from this `issuer`),
+    signing out of each device where its recipe knows how."""
+    if not 0 < len(sid) <= 256 or (body.issuer is not None and (
+            not isinstance(body.issuer, str) or not 0 < len(body.issuer) <= 512)):
+        return JSON({'error': 'A product session id, and its issuer.'}, status_code=400)
+    who = getattr(request.state, 'caller', None)
+    ended = await run_in_threadpool(_jar.end_tagged, _product_session(body.issuer, sid))
+    signed_out = 0
+    for _name, record in ended:
+        signed_out += bool(await run_in_threadpool(_sign_out, record, 'ended', who))
+    return {'ended': len(ended), 'signedOut': signed_out}
 
 
 def _take_cookies(session_id, set_cookies, path):
