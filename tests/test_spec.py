@@ -66,7 +66,11 @@ def app_routes():
 
     from wg_gateway_link import app as link
     out = set()
-    for route in link.app.routes:
+    # Routers are mounted whole (newer FastAPI keeps each as one entry), all without a prefix.
+    routes = []
+    for router in (link.app, link.guarded, link.hub):
+        routes += [r for r in router.routes if hasattr(r, 'path') and r not in routes]
+    for route in routes:
         path = re.sub(r'\{[^}]+\}', '{}', route.path)
         if path.startswith(('/docs', '/openapi', '/redoc')):
             continue

@@ -1294,7 +1294,8 @@ def shell(ws, gateway_id):
 def tui(ws, gateway_id):
     """Interactive PTY running the gateway's console program (GATEWAY_TUI_COMMAND)."""
     if not TUI_COMMAND:
-        ws.send('\r\n\x1b[31mNo console program is configured here.\x1b[0m\r\n')
+        # Refused before anything about this instance is said.
+        _red(ws, 'Unauthorized' if not _authorize(ws) else 'No console program is configured here.')
         return
     _terminal(ws, gateway_id, TUI_COMMAND)
 
