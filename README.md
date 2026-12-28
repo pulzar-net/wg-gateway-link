@@ -75,7 +75,8 @@ All settings are in [docs/configuration.md](docs/configuration.md).
   package. See [docs/recipes.md](docs/recipes.md).
 - **Plugins** (`GATEWAY_LINK_PLUGINS`): Python modules that add routes behind
   the same authentication, health fields and background work. Build an image
-  `FROM` this one with the plugin installed.
+  `FROM` this one with the plugin installed. One ships in the image, off by
+  default: [source proof](docs/source-proof.md).
 
 ## Development
 
