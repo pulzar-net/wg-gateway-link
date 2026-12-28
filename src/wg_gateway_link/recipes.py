@@ -22,7 +22,7 @@ A recipe names the credentials it uses: gateway-link has `username` and
 which are secret (`writeOnly` or `format: password`; marking none makes all
 secret); an inline recipe's `username` is not. A secret never goes in a
 path, a session, a logout or what a module reads, nor does what a template
-made of it reads back (basic:, b64:, urlenc:). This executor follows
+made of it reads back (basic:, b64:, urlenc:, json:). This executor follows
 pulzr-codec's login.rs, the platform's own, step for step.
 """
 
@@ -57,7 +57,7 @@ PASSWORD_PROMPTS = ('password:',)
 # What gateway-link can give a recipe: the stored credential's two fields.
 FIELDS = ('username', 'password')
 _FUNCS = (('md5hex:', 'md5'), ('sha1hex:', 'sha1'), ('sha256hex:', 'sha256'), ('b64:', 'b64'),
-          ('urlenc:', 'urlenc'))
+          ('urlenc:', 'urlenc'), ('json:', 'json'))
 _IDENT = re.compile(r'[a-z_][a-z0-9_]{0,63}')
 _RECIPE_ID = re.compile(r'[a-z_][a-z0-9_-]{0,63}')
 _HEADER = re.compile(r'^[A-Za-z0-9-]{1,64}$')
@@ -214,7 +214,16 @@ def _eval(e, creds, var, secrets):
     if func in ('md5', 'sha1', 'sha256'):
         # A digest does not give the secret back.
         return hashlib.new(func, inner).hexdigest().encode(), False
-    out = base64.b64encode(inner).decode() if func == 'b64' else urlenc(inner)
+    if func == 'b64':
+        out = base64.b64encode(inner).decode()
+    elif func == 'json':
+        # A JSON string's inside, without its quotes: "{{json:credential.password}}".
+        try:
+            out = json.dumps(inner.decode(), ensure_ascii=False)[1:-1]
+        except UnicodeDecodeError:
+            raise RecipeError('json: takes text') from None
+    else:
+        out = urlenc(inner)
     if held:
         secrets.add(out)
     return out.encode(), held

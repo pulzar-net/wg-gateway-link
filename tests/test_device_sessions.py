@@ -497,6 +497,10 @@ def test_templates():
     assert render('{{b64:credential.username}}') == base64.b64encode(b'admin').decode()
     assert render('{{basic:username:password}}') == base64.b64encode(b'admin:pa ss&w').decode()
     assert render("x={{sha256hex:'a' 'b'}}") == 'x=' + hashlib.sha256(b'ab').hexdigest()
+    creds['password'] = 'q"u\\ote\n'
+    assert json.loads('"' + render('{{json:credential.password}}') + '"') == creds['password']
+    assert secrets.holds(json.dumps(creds['password'])[1:-1])
+    creds['password'] = 'pa ss&w'
     # What reads a secret back is a secret too; a digest is not.
     assert secrets.holds('pa%20ss%26w') and secrets.holds(base64.b64encode(b'admin:pa ss&w').decode())
     assert not secrets.holds(md5)
