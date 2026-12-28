@@ -26,7 +26,7 @@ publishes), valid for at most two minutes:
 | `iat`, `exp`, `nbf?` | `exp` at most 120 s after `iat` |
 | `jti` | unique per grant, never reused; redeemed once |
 | `tenant`, `credential` | the stored credential's path: one segment each, `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` |
-| `device` | the call's gateway id, or `<gatewayId>/<label>` for a LAN device through a forward |
+| `device` | exactly the device called: the gateway id for the gateway itself, `<gatewayId>/<label>` for a device behind it (a forward's or a web session's `label`). Neither is taken for the other, and a forward with no label takes no grant. |
 | `sid` | the person's session at the product |
 | `use` | `web` (basic, digest, form), `shell` (SSH, telnet), `rotate` |
 
@@ -47,6 +47,16 @@ stored secret's is `StoredCredential`.
 
 Before redeeming, it reads the claims unverified, to refuse early. Nothing
 is trusted until OpenBao has verified the signature.
+
+Single use is gateway-link's: OpenBao takes the same JWT again until it
+expires. Only gateway-link may reach OpenBao's JWT login (a NetworkPolicy, or
+OpenBao's own listener), and the roles set their expiration, not-before and
+clock-skew leeways to 5 seconds, so OpenBao's defaults (150 and 60) never
+stretch a grant past its two minutes.
+
+Grants and secrets cross the network to OpenBao, so `OPENBAO_ADDR` is https:
+plain http is refused unless `OPENBAO_ALLOW_HTTP` is set (a test server, or a
+mesh that encrypts the pod network).
 
 ## Why the role keys on jti
 

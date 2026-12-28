@@ -274,6 +274,10 @@ spec:
               value: {{ required "openbao.grantAudience is required with openbao.addr" $.Values.openbao.grantAudience | quote }}
             - name: GRANT_ISSUERS
               value: {{ join "," $.Values.openbao.grantIssuers | quote }}
+            {{- if $.Values.openbao.allowHttp }}
+            - name: OPENBAO_ALLOW_HTTP
+              value: "1"
+            {{- end }}
             {{- if $.Values.openbao.caCert.name }}
             - name: OPENBAO_CA_CERT
               value: /etc/openbao-ca/ca.crt

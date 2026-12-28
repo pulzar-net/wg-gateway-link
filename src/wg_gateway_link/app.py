@@ -873,6 +873,8 @@ def _session_id(request):
 class UiSessionIn(GatewayTarget):
     credential: Any = None
     audit: Any = None
+    # A device behind the gateway, by the label its grant names (gw/label).
+    label: Any = None
     idleSeconds: Any = None
     ttlSeconds: Any = None
 
@@ -904,8 +906,12 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
         return _failure(request, 'unavailable', 'Gateway has no web UI', 404)
     idle = _seconds(body.idleSeconds, jars.MIN_IDLE, jars.MAX_IDLE)
     ttl = _seconds(body.ttlSeconds, 60, jars.MAX_TTL)
+    label = raw.get('label')
+    if label is not None and not (isinstance(label, str)
+                                  and re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}', label)):
+        return JSON({'error': 'A label is 1 to 64 of A-Z a-z 0-9 _ . : -.'}, status_code=400)
     credential = credentials.parse(raw.get('credential'), allowed=credentials.HTTP_KINDS,
-                                   context=raw.get('audit'), gateway_id=gateway_id)
+                                   context=raw.get('audit'), gateway_id=gateway_id, label=label)
     if credential is None:
         return JSON({'error': 'A credential is required.'}, status_code=400)
     where = _jar_target(target, port)
@@ -944,6 +950,7 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
     sealed = credential.kind in ('basic', 'digest')
     if sealed:
         ttl = min(ttl or jars.SEALED_TTL, jars.SEALED_TTL)
+        idle = min(idle or jars.DEFAULT_IDLE, ttl)
     tags = [_product_session(record['issuer'], record['sid'])] if record['sid'] else []
     session_id, stored = await run_in_threadpool(_jar.create, record, idle, ttl, tags)
     credential.report('ok', session_id=session_id)
@@ -1631,16 +1638,18 @@ def _forward(body, what):
         raise ValueError(f'{what} is reached through a gateway forward, '
                          f'{_FORWARD_PORTS.start} to {_FORWARD_PORTS.stop - 1}.')
     label = re.sub(r'[^A-Za-z0-9_.:-]', '', str(body.get('label') or ''))[:64]
-    return host, port, label or host
+    return host, port, label
 
 
 def _lan_shell_spec(message, gateway_id=None):
     """lan_shell's first message, checked: it may dial a forward port on a
     reachable tunnel address and nothing else, as the TCP socket may."""
     body = _first_message(message)
-    host, port, label = _forward(body, 'A LAN client')
+    host, port, named = _forward(body, 'A LAN client')
+    label = named or host
     credential = credentials.parse(body.get('credential'), allowed=credentials.SSH_KINDS,
-                                   context=body.get('audit'), gateway_id=gateway_id, label=label)
+                                   context=body.get('audit'), gateway_id=gateway_id,
+                                   label=named or None, lan=True)
     user = body.get('user')
     if credential is not None and credential.username:
         user = credential.username
@@ -1686,10 +1695,11 @@ def lan_telnet(ws, gateway_id):
 def _lan_telnet_spec(message, gateway_id=None):
     """lan_telnet's first message, checked as lan_shell's is."""
     body = _first_message(message)
-    host, port, label = _forward(body, 'A LAN client')
-    spec = {'host': host, 'port': port, 'label': label}
+    host, port, named = _forward(body, 'A LAN client')
+    spec = {'host': host, 'port': port, 'label': named or host}
     credential = credentials.parse(body.get('credential'), allowed=('telnet',),
-                                   context=body.get('audit'), gateway_id=gateway_id, label=label)
+                                   context=body.get('audit'), gateway_id=gateway_id,
+                                   label=named or None, lan=True)
     if credential is not None:
         spec['login'] = AutoLogin(credential, recipes.telnet_plan(credential, port))
     return spec
