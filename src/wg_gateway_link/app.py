@@ -996,8 +996,15 @@ async def close_ui_session(gateway_id: str, session_id: str, request: Request):
     return {'closed': True, 'signedOut': signed_out}
 
 
+# Streams that never end: peeking one would wait for its first megabyte.
+_ENDLESS = ('text/event-stream', 'multipart/x-mixed-replace', 'application/x-ndjson',
+            'application/stream+json')
+
+
 def _textual(content_type):
     kind = (content_type or '').split(';')[0].strip().lower()
+    if kind in _ENDLESS:
+        return False
     return kind.startswith('text/') or kind.endswith(('/json', '+json', '/xml', '+xml'))
 
 
