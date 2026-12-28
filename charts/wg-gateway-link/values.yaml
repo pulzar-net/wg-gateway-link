@@ -183,6 +183,7 @@ errors:
   productName: ""
 
 # Modules to load (GATEWAY_LINK_PLUGINS); install them in an image FROM this one.
+# Shipped, off by default: wg_gateway_link.contrib.source_proof (docs/source-proof.md).
 plugins: []
 
 logLevel: INFO
