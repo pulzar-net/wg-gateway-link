@@ -323,7 +323,9 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {description: The device refused the credential., headers: {X-Gateway-Link-Error: {$ref: '#/components/headers/Case'}}, content: {application/json: {schema: {$ref: schemas/common.yaml#/$defs/Error}}}}
         '404': {$ref: '#/components/responses/NoUi'}
-        '409': {$ref: '#/components/responses/Unreachable'}
+        '409':
+          description: The gateway is unreachable, or the grant's product session ended during the sign-in (the session was signed out again).
+          content: {application/json: {schema: {$ref: schemas/common.yaml#/$defs/Error}}}
         '422': {$ref: '#/components/responses/BadRecipe'}
         '502': {$ref: '#/components/responses/NoAnswer'}
 
@@ -399,7 +401,9 @@ paths:
       summary: End every device web UI session opened with this product session's grants
       description: >
         Each session ends as a DELETE of it does, signing out of the device
-        where the recipe knows how, with session.close reason `ended`.
+        where the recipe knows how, with session.close reason `ended`. For
+        the next few minutes (a grant's life plus a sign-in) a sign-in with
+        this sid that finishes is signed out again and answered 409.
       requestBody:
         required: true
         content:

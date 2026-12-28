@@ -145,8 +145,11 @@ class _Memory:
 
     def tag(self, key, member, ex):
         with self._lock:
+            now = time.time()
+            for k in [k for k, (_, until) in self._tags.items() if until < now]:
+                del self._tags[k]
             members, until = self._tags.get(key, (set(), 0))
-            self._tags[key] = (members | {member}, max(until, time.time() + ex))
+            self._tags[key] = (members | {member}, max(until, now + ex))
 
     def tagged(self, key):
         with self._lock:
@@ -159,6 +162,14 @@ class _Memory:
     def untag(self, key):
         with self._lock:
             self._tags.pop(key, None)
+
+    def mark(self, key, ex):
+        with self._lock:
+            self._once[key] = time.time() + ex
+
+    def marked(self, key):
+        with self._lock:
+            return self._once.get(key, 0) >= time.time()
 
     def once(self, key, ex):
         with self._lock:
@@ -213,6 +224,12 @@ class _Redis:
 
     def untag(self, key):
         self._r.delete(key)
+
+    def mark(self, key, ex):
+        self._r.set(key, b'1', ex=ex)
+
+    def marked(self, key):
+        return bool(self._r.exists(key))
 
     def once(self, key, ex):
         return bool(self._r.set(key, b'1', nx=True, ex=ex))
@@ -334,10 +351,14 @@ class Jar:
             self._store.delete(name)
         return record
 
-    def end_tagged(self, tag):
+    def end_tagged(self, tag, mark=0):
         """(name, record) for every live session created with `tag`, each
-        taken out of the store."""
+        taken out of the store. With `mark`, the tag stays ended that many
+        seconds: a session created with it meanwhile is `ended` (one whose
+        sign-in was under way when the tag ended)."""
         key = self._tag_key(tag)
+        if mark:
+            self._store.mark(f'{key}:ended', int(mark))
         out = []
         for name in self._store.tagged(key):
             with self._store.lock(name):
@@ -347,6 +368,10 @@ class Jar:
                 out.append((name, record))
         self._store.untag(key)
         return out
+
+    def ended(self, tag):
+        """Whether `tag` was ended within its mark."""
+        return self._store.marked(f'{self._tag_key(tag)}:ended')
 
     def idle_expired(self):
         """(name, record) for sessions past their idle deadline, taken out of

@@ -97,6 +97,10 @@ class Device(BaseHTTPRequestHandler):
             return self._send(200 if cookies.get('SID') == 'abc' else 401)
         if self.path == '/kicked':
             return self._send(302, headers=[('Location', '/login?expired=1')])
+        if self.path == '/page':
+            return self._send(200, b'<p>hello</p>', [('Content-Type', 'text/html')])
+        if self.path == '/events':
+            return self._send(200, b'data: 1\n\n', [('Content-Type', 'text/event-stream')])
         if self.path == '/basic':
             good = 'Basic ' + base64.b64encode(f'admin:{SECRET}'.encode()).decode()
             return self._send(200 if self.headers.get('Authorization') == good else 401)
@@ -452,6 +456,27 @@ def test_an_answer_the_recipe_calls_expired_ends_the_session():
     assert again.status_code == 410
 
 
+def test_an_event_stream_is_never_peeked():
+    recipe = {**RECIPE, 'expired': {'status': [401], 'body': 'Session expired'}}
+    session_id = open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
+                               'recipeDocument': recipe}).json()['sessionId']
+    peeks = []
+    real = recipes.peek_body
+    recipes.peek_body = lambda *a: peeks.append(a) or real(*a)
+    try:
+        page = client.get('/gateways/g1/ui/page', headers={**HEADERS, 'X-Gateway-Session': session_id})
+        events = client.get('/gateways/g1/ui/events', headers={**HEADERS, 'X-Gateway-Session': session_id})
+    finally:
+        recipes.peek_body = real
+    assert page.status_code == 200 and page.content == b'<p>hello</p>' and len(peeks) == 1, \
+        'a page is peeked for the body rule'
+    assert events.status_code == 200 and events.content == b'data: 1\n\n', events.status_code
+    assert len(peeks) == 1, 'an event stream, which never ends, was peeked'
+    for kind in ('text/event-stream', 'text/event-stream; charset=utf-8', 'multipart/x-mixed-replace'):
+        assert not gwlink._textual(kind), kind
+    assert gwlink._textual('text/html; charset=utf-8') and gwlink._textual('application/json')
+
+
 def test_a_check_that_fails_refuses_the_sign_in():
     recipe = {**RECIPE, 'check': {'path': '/whoami', 'status': [204]}}
     answer = open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
@@ -542,6 +567,7 @@ def test_a_product_session_ending_ends_its_device_sessions():
         gwlink.credentials.parse = real
     logouts = SEEN['logout']
     before = len(audit.sink)
+    assert client.post('/product-sessions/s-1/end', json={}).status_code == 400, 'issuer is optional'
     wrong = client.post('/product-sessions/s-1/end', json={'issuer': 'https://other.example'})
     assert wrong.json() == {'ended': 0, 'signedOut': 0}, 'another issuer ended them'
     ended = client.post('/product-sessions/s-1/end', json={'issuer': 'https://console.example'})
@@ -556,6 +582,25 @@ def test_a_product_session_ending_ends_its_device_sessions():
     assert kept.status_code == 200, 'another product session was ended'
     assert client.post('/product-sessions/s-1/end', json={'issuer': 'https://console.example'}
                        ).json()['ended'] == 0
+    # A sign-in under way when the product session ended is signed out again.
+    logouts = SEEN['logout']
+    try:
+        gwlink.credentials.parse = with_claims('s-1')
+        late = open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
+                             'recipeDocument': RECIPE})
+    finally:
+        gwlink.credentials.parse = real
+    assert late.status_code == 409, late.text
+    assert SEEN['logout'] == logouts + 1, 'the late session was not signed out'
+
+
+def test_the_memory_store_drops_ended_tags():
+    store = jar._Memory()
+    store.tag('a', 'x', -1)
+    store.tag('b', 'y', 60)
+    assert 'a' not in store._tags and store.tagged('b') == ['y']
+    store.mark('m', 60)
+    assert store.marked('m') and not store.marked('n')
 
 
 if __name__ == '__main__':

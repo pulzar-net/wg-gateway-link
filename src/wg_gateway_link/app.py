@@ -958,6 +958,12 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
                session=audit.session_tag(session_id), kind=credential.kind,
                person=record['person'], tenant=record['tenant'], sealedCredential=sealed or None,
                context=credential.context or None)
+    if tags and await run_in_threadpool(_jar.ended, tags[0]):
+        # The product session ended while this sign-in was under way.
+        ended = await run_in_threadpool(_jar.delete, session_id)
+        if ended is not None:
+            await run_in_threadpool(_sign_out, ended, 'ended', who, session_id)
+        return JSON({'error': 'The product session ended during the sign-in.'}, status_code=409)
     return {
         'sessionId': session_id,
         'cookie': {'name': jars.COOKIE, 'value': session_id},
@@ -998,8 +1004,15 @@ async def close_ui_session(gateway_id: str, session_id: str, request: Request):
     return {'closed': True, 'signedOut': signed_out}
 
 
+# Streams that never end: peeking one would wait for its first megabyte.
+_ENDLESS = ('text/event-stream', 'multipart/x-mixed-replace', 'application/x-ndjson',
+            'application/stream+json')
+
+
 def _textual(content_type):
     kind = (content_type or '').split(';')[0].strip().lower()
+    if kind in _ENDLESS:
+        return False
     return kind.startswith('text/') or kind.endswith(('/json', '+json', '/xml', '+xml'))
 
 
@@ -1069,6 +1082,11 @@ def _product_session(issuer, sid):
     return f'product-session\n{issuer or ""}\n{sid}'
 
 
+# How long an ended product session refuses new device sessions: a grant
+# issued just before the end can still be redeemed, and its sign-in run.
+_ENDED_MARK = openbao.MAX_LIFE + 2 * openbao.LEEWAY + recipes.LOGIN_SECONDS + 60
+
+
 class ProductSessionEnd(Model):
     issuer: Any = None
 
@@ -1078,11 +1096,12 @@ async def end_product_session(sid: str, body: ProductSessionEnd, request: Reques
     """The person's session at the product ended: end every device web UI
     session opened with a grant carrying this `sid` (from this `issuer`),
     signing out of each device where its recipe knows how."""
-    if not 0 < len(sid) <= 256 or (body.issuer is not None and (
-            not isinstance(body.issuer, str) or not 0 < len(body.issuer) <= 512)):
-        return JSON({'error': 'A product session id, and its issuer.'}, status_code=400)
+    if not 0 < len(sid) <= 256 or not isinstance(body.issuer, str) or not 0 < len(body.issuer) <= 512:
+        return JSON({'error': 'A product session id, and its issuer (the grants\' iss).'},
+                    status_code=400)
     who = getattr(request.state, 'caller', None)
-    ended = await run_in_threadpool(_jar.end_tagged, _product_session(body.issuer, sid))
+    ended = await run_in_threadpool(_jar.end_tagged, _product_session(body.issuer, sid),
+                                    _ENDED_MARK)
     signed_out = 0
     for _name, record in ended:
         signed_out += bool(await run_in_threadpool(_sign_out, record, 'ended', who))
