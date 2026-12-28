@@ -8,7 +8,11 @@ and OpenBao stood in for (openbao_live.py has the real one's check-and-set):
     OpenBao (written back);
   - a device that changes it but answers badly is still proved and kept;
   - a current password the device refuses changes nothing;
-  - without a rotation grant, or rotate steps, nothing happens.
+  - without a rotation grant, rotate steps or a check, nothing happens;
+  - a gateway unreachable before the write changes nothing;
+  - an unexpected error after the write still ends on the password that works;
+  - a device that takes any password is not "proved": the result says so;
+  - credential.rotate.start names both versions before the device is touched.
 
     python tests/test_rotation.py
 """
@@ -32,7 +36,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from wg_gateway_link import app as gwlink  # noqa: E402
-from wg_gateway_link import audit, openbao  # noqa: E402
+from wg_gateway_link import audit, device_http, openbao, recipes  # noqa: E402
 from wg_gateway_link.auth import caller  # noqa: E402
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -67,7 +71,8 @@ class Device(BaseHTTPRequestHandler):
     def do_POST(self):
         form = parse_qs(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode())
         if self.path == '/login':
-            if form.get('user') == ['admin'] and form.get('pass') == [DEVICE['password']]:
+            if form.get('user') == ['admin'] and (DEVICE['mode'] == 'any'
+                                                  or form.get('pass') == [DEVICE['password']]):
                 sid = secrets.token_hex(8)
                 DEVICE['sessions'].add(sid)
                 return self._send(302, headers=[('Location', '/'), ('Set-Cookie', f'SID={sid}; Path=/')])
@@ -232,6 +237,56 @@ def main():
         'mgmtHost': '127.0.0.1', 'mgmtUiPort': PORT, 'mgmtUiScheme': 'http', 'model': 'openwrt',
         'credential': {'kind': 'form', 'grant': grant(use='web'), 'recipeDocument': RECIPE}})
     check('...nor with a sign-in grant', web.status_code in (400, 422), web.text)
+
+    reset()
+    unchecked = {k: v for k, v in RECIPE.items() if k != 'check'}
+    check('a recipe that rotates needs a check', rotate(unchecked).status_code == 422
+          and len(KV['dealer-17/hub-admin']) == 1)
+
+    reset()
+    real_device = recipes.Device
+
+    def no_ca(*args, **kwargs):
+        raise device_http.NoConsoleCA('no console CA')
+
+    recipes.Device = no_ca
+    try:
+        answer = rotate()
+    finally:
+        recipes.Device = real_device
+    check('a gateway unreachable before the write changes nothing', answer.status_code == 409
+          and len(KV['dealer-17/hub-admin']) == 1 and DEVICE['password'] == 'old-pass-1234',
+          answer.text)
+
+    reset()
+    before = len(audit.sink)
+    real_steps = recipes._run_steps
+
+    def broken(steps, *args, **kwargs):
+        if 'rotate: step' in args:
+            raise RuntimeError('boom')
+        return real_steps(steps, *args, **kwargs)
+
+    recipes._run_steps = broken
+    try:
+        answer = rotate()
+    finally:
+        recipes._run_steps = real_steps
+    versions = KV['dealer-17/hub-admin']
+    check('an unexpected error after the write rolls back to the password that works',
+          answer.status_code == 409 and versions[-1]['secret'] == 'old-pass-1234'
+          and DEVICE['password'] == 'old-pass-1234', (answer.text, versions))
+    events = [e['event'] for e in audit.sink[before:]]
+    start = [e for e in audit.sink[before:] if e['event'] == 'credential.rotate.start']
+    check('...and credential.rotate.start named both versions first', start
+          and start[0]['oldVersion'] == 1 and start[0]['newVersion'] == 2
+          and events.index('credential.rotate.start') < events.index('credential.rotate'), events)
+
+    reset('any')
+    answer = rotate()
+    check('a device that takes any password is not proved', answer.status_code == 502
+          and answer.json()['result'] == 'error' and 'both passwords sign in' in answer.json()['detail']
+          and KV['dealer-17/hub-admin'][-1]['secret'] == DEVICE['password'], answer.text)
     print('rotation: ok')
 
 

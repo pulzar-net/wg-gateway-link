@@ -114,7 +114,9 @@ current password, whose templates name the new one as
 }
 ```
 
-`POST /gateways/{id}/credentials/rotate` runs it (docs/openbao.md, Rotation).
+A recipe that rotates must carry a `check`, which proves the new password, and
+may not name `new_password` in its `credentials`. `POST
+/gateways/{id}/credentials/rotate` runs it (docs/openbao.md, Rotation).
 
 ## WebAssembly recipes
 

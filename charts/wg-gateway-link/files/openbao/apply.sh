@@ -7,7 +7,7 @@
 #   GRANT_AUDIENCE          gateway-link's audience (the grants' `aud`)
 #   GRANT_JWKS_URL          the issuer's JWKS, or
 #   GRANT_PUBKEYS_FILE      PEM public keys, one file
-#   KV_MOUNT=creds JWT_MOUNT=jwt TOKEN_TTL=60 GRANT_ROLE=grant ROTATE_ROLE=rotate
+#   KV_MOUNT=creds JWT_MOUNT=jwt TOKEN_TTL=60 ROTATE_TOKEN_TTL=300 GRANT_ROLE=grant ROTATE_ROLE=rotate
 #   K8S_AUTH=1              the cleaner signs in with its service account:
 #   K8S_MOUNT=kubernetes K8S_SERVICE_ACCOUNT K8S_NAMESPACE
 #   POLICY_DIR              where the .hcl files are (default: beside this)
@@ -20,6 +20,11 @@ set -eu
 KV_MOUNT="${KV_MOUNT:-creds}"
 JWT_MOUNT="${JWT_MOUNT:-jwt}"
 TOKEN_TTL="${TOKEN_TTL:-60}"
+# A rotation holds its token through three sign-ins before a rollback.
+ROTATE_TOKEN_TTL="${ROTATE_TOKEN_TTL:-300}"
+for ttl in "${TOKEN_TTL}" "${ROTATE_TOKEN_TTL}"; do
+    case "$ttl" in ''|*[!0-9]*) echo "openbao: not a number of seconds: $ttl" >&2; exit 2 ;; esac
+done
 GRANT_ROLE="${GRANT_ROLE:-grant}"
 ROTATE_ROLE="${ROTATE_ROLE:-rotate}"
 K8S_AUTH="${K8S_AUTH:-0}"
@@ -65,7 +70,7 @@ say "policies gwl-grant-read, gwl-grant-rotate, gwl-cleaner"
 # against the alias's metadata at each request, so an alias shared by a
 # person's grants would let a later grant re-scope an earlier one's token.
 role() {
-    name="$1" uses="$2" policy="$3" num_uses="$4"
+    name="$1" uses="$2" policy="$3" num_uses="$4" ttl="$5"
     cat > "${work}/${name}.json" <<JSON
 {
   "role_type": "jwt",
@@ -80,8 +85,8 @@ role() {
   "token_policies": ["${policy}"],
   "token_no_default_policy": true,
   "token_type": "service",
-  "token_ttl": ${TOKEN_TTL},
-  "token_explicit_max_ttl": ${TOKEN_TTL},
+  "token_ttl": ${ttl},
+  "token_explicit_max_ttl": ${ttl},
   "token_num_uses": ${num_uses}
 }
 JSON
@@ -89,8 +94,8 @@ JSON
 }
 # A sign-in grant's token reads once and is spent; a rotation's reads, writes
 # the next version, and on failure writes the old one back.
-role "${GRANT_ROLE}" '["web", "shell"]' gwl-grant-read 1
-role "${ROTATE_ROLE}" '["rotate"]' gwl-grant-rotate 3
+role "${GRANT_ROLE}" '["web", "shell"]' gwl-grant-read 1 "${TOKEN_TTL}"
+role "${ROTATE_ROLE}" '["rotate"]' gwl-grant-rotate 3 "${ROTATE_TOKEN_TTL}"
 say "jwt roles ${GRANT_ROLE}, ${ROTATE_ROLE}"
 
 if [ "${K8S_AUTH}" = 1 ]; then

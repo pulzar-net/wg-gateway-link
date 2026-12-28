@@ -398,7 +398,11 @@ def check(r, declared=None):
     rotate = r.get('rotate')
     if rotate is not None:
         if 'form' not in r:
-            raise RecipeError('Only a form recipe rotates.')
+            raise RecipeError('rotate is for form recipes only')
+        if 'check' not in r:
+            raise RecipeError('rotate needs a check: it proves the new password')
+        if 'new_password' in names:
+            raise RecipeError("new_password is the platform's to make, not a credential a recipe names")
         _only(rotate, ('steps', 'password'), 'rotate')
         steps = rotate.get('steps')
         if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
@@ -409,13 +413,13 @@ def check(r, declared=None):
                 if c not in names and c != 'new_password':
                     raise RecipeError(f'{what} uses credential {c}, which the recipe does not name')
 
-        _check_steps(steps, 'rotate step', named_or_new)
+        _check_steps(steps, 'rotate: step', named_or_new)
         policy = _only(rotate.get('password') or {}, ('length', 'symbols'), 'rotate.password')
         length = policy.get('length', 24)
         if not isinstance(length, int) or isinstance(length, bool) or not 12 <= length <= 64:
-            raise RecipeError('rotate.password.length is 12 to 64')
+            raise RecipeError('rotate: password.length is 12 to 64')
         if not isinstance(policy.get('symbols', False), bool):
-            raise RecipeError('rotate.password.symbols is true or false')
+            raise RecipeError('rotate: password.symbols is true or false')
     # gateway-link's own, until the format has one: run on close, with what
     # the steps captured, never a credential.
     logout = r.get('logout')

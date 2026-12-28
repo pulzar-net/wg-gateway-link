@@ -1057,9 +1057,16 @@ async def rotate_credential(gateway_id: str, body: RotateIn, request: Request):
     def connect():
         return recipes.Device(_base_url(where), where['verify'])
 
+    def started(old_version, new_version):
+        # Before the device is touched: if this process dies, this names the
+        # version that holds the password the device still has.
+        audit.emit('credential.rotate.start', gatewayId=gateway_id, caller=who,
+                   oldVersion=old_version, newVersion=new_version,
+                   **credential.audit_fields(), context=credential.context or None)
+
     try:
         done = await run_in_threadpool(rotation.rotate, credential, connect, where['scheme'],
-                                       where['port'])
+                                       where['port'], started)
     except (rotation.RotationError, recipes.RecipeError, CredentialError) as e:
         credential.report('error', detail=str(e))
         return JSON({'error': str(e)}, status_code=422)
