@@ -64,12 +64,12 @@ def main():
     # A plugin's listener opens on the interface it names only, never on wg0.
     assert [l for l in lines if 'dport' in l] == [
         'add rule inet gateway_link input iifname "tun*" tcp dport 5201 ct state new accept'], lines
-    for bad in ('tun*:22; reboot', 'wg0:$(id)', ':80'):
-        result, lines = run('wg0', env={'NETGUARD_ALLOW_INBOUND': bad})
-        assert result.returncode == 2, (bad, result)
     # Accepts before drops, or the drop would eat the replies.
     assert max(i for i, l in enumerate(lines) if 'accept' in l and 'iifname' in l) \
         < min(i for i, l in enumerate(lines) if l.endswith('drop') and 'iifname' in l)
+    for bad in ('tun*:22; reboot', 'wg0:$(id)', ':80'):
+        result, _ = run('wg0', env={'NETGUARD_ALLOW_INBOUND': bad})
+        assert result.returncode == 2, (bad, result)
 
     for bad in ('wg0; reboot', '$(id)', '', 'a b'):
         result, lines = run(bad)

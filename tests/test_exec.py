@@ -108,7 +108,7 @@ def main():
                'fleet_key': False}
     # The fleet key and certificates are the real paths in; neither is what
     # this tests, so the password the server takes stands in for them.
-    ssh._connect = lambda g, ask=None: _password_connect(g)
+    ssh._connect = lambda g, ask=None, credential=None: _password_connect(g)
 
     failures = []
 

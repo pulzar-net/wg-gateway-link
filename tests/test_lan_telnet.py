@@ -27,7 +27,10 @@ import telnetlib3  # noqa: E402
 
 from wg_gateway_link import app as gwlink  # noqa: E402
 # The device listens on loopback here, which the guard never allows.
-gwlink.check_reachable = lambda host: host
+# The device stand-ins listen on loopback, which the guard always refuses;
+# everything else still goes through it.
+_guard = gwlink.check_reachable
+gwlink.check_reachable = lambda host: host if host == '127.0.0.1' else _guard(host)
 from wg_gateway_link import telnet  # noqa: E402
 
 FAILED = []

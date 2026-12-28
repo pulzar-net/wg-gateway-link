@@ -132,10 +132,10 @@ def test_a_dropped_connection_is_not_an_absent_gateway():
     assert failure_answer(gwlink.requests.ConnectTimeout('slow')).startswith('No answer')
     aborted = gwlink.requests.ConnectionError(
         u3.ProtocolError('Connection aborted.', TimeoutError('The write operation timed out')))
-    assert 'broke before the gateway answered' in failure_answer(aborted)
+    assert 'broke before the device answered' in failure_answer(aborted)
     eof = gwlink.requests.exceptions.SSLError(
         u3.MaxRetryError(None, '/api/system/firmware', u3.SSLError('UNEXPECTED_EOF_WHILE_READING')))
-    assert 'broke before the gateway answered' in failure_answer(eof)
+    assert 'broke before the device answered' in failure_answer(eof)
 
 
 def test_assertion_reaches_the_device():
