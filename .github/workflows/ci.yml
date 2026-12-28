@@ -115,14 +115,16 @@ jobs:
           echo refused as expected
 
   names:
-    # Names that must never appear in this tree are a repository variable, so
-    # the list itself is not committed.
+    # Names that must never appear in this tree are a repository secret, so
+    # the list is neither committed nor shown in logs. Pull requests from
+    # forks get no secrets; the check runs again on main.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: scripts/check-names.sh
         env:
-          DENYLIST: ${{ vars.DENYLIST }}
+          DENYLIST: ${{ secrets.DENYLIST }}
 
   image:
     runs-on: ubuntu-latest

@@ -5,7 +5,7 @@
 set -eu
 
 if [ -z "${DENYLIST:-}" ]; then
-    echo "check-names: DENYLIST is not set (repository variable)" >&2
+    echo "check-names: DENYLIST is not set (repository secret)" >&2
     exit 1
 fi
 
