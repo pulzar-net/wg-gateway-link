@@ -248,6 +248,14 @@ _HOP_BY_HOP = {
     'content-length', 'host',
 }
 
+# What carries the caller's own credentials on this hop, from a service's
+# internal auth or an auth proxy in front: never the device's to see.
+_CALLER_ONLY = {
+    'authorization', 'cookie', 'x-internal-token', 'x-api-key', 'x-forwarded-access-token',
+    'x-auth-request-access-token', 'x-auth-request-user', 'x-auth-request-email',
+    'x-forwarded-user', 'x-forwarded-email',
+}
+
 # What a device's answer keeps on its way back. Its body passes through as it
 # arrived, so its encoding and length are still true.
 _RESPONSE_DROP = _HOP_BY_HOP - {'content-encoding', 'content-length'}
@@ -321,8 +329,7 @@ def _device_headers(request):
     """
     headers = {
         k.title(): v for k, v in request.headers.items()
-        if k not in _HOP_BY_HOP and not k.startswith('x-gateway-')
-        and k not in ('authorization', 'cookie')
+        if k not in _HOP_BY_HOP and not k.startswith('x-gateway-') and k not in _CALLER_ONLY
     }
     cookie = _without_our_cookie(request.headers.get('cookie'))
     if cookie:
