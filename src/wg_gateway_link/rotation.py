@@ -24,6 +24,7 @@ import string
 import requests
 
 from . import recipes
+from . import openbao
 from .recipes import LoginRefused, RecipeError
 
 log = logging.getLogger(__name__)
@@ -84,17 +85,20 @@ def _sign_out(session, device):
 
 def _try_sign_in(chosen, credential, password, connect):
     """A full sign-in with this password on a fresh device, signed out
-    again: True, False (refused or failed), never an exception."""
+    again: 'ok', 'refused', or 'unreachable' (no answer, so it says nothing
+    of the password); never an exception."""
     try:
         device = connect()
         session = _signs_in(chosen, credential, password, device)
-    except Exception:  # noqa: BLE001 -- any failure is "does not sign in"
-        return False
+    except LoginRefused:
+        return 'refused'
+    except Exception:  # noqa: BLE001 -- no connection, no CA, no answer
+        return 'unreachable'
     try:
         _sign_out(session, device)
     except Exception:  # noqa: BLE001
         pass
-    return True
+    return 'ok'
 
 
 def rotate(credential, connect, scheme, port, started=None):
@@ -120,11 +124,21 @@ def rotate(credential, connect, scheme, port, started=None):
         device = connect()
         try:
             version = vault.write({**stored, 'secret': new}, cas=vault.version)
-        except Exception as e:  # noqa: BLE001 -- a stale version, OpenBao away
-            raise RotationError(f'The next version was not stored ({type(e).__name__}); '
-                                'nothing was changed.') from None
-        if started is not None:
-            started(vault.version, version)
+        except openbao.StaleVersion:
+            raise RotationError('Another rotation stored a newer version first; nothing was '
+                                'changed.') from None
+        except Exception as e:  # noqa: BLE001 -- OpenBao away, or its answer lost
+            lost = _lost_write(vault, stored, e)
+            if isinstance(lost, RotationError):
+                raise lost from None
+            return {'result': 'error', 'version': vault.version + 1, 'detail': lost.detail}
+        try:
+            if started is not None:
+                started(vault.version, version)
+        except Exception as e:  # noqa: BLE001 -- nothing touched yet: undo the write
+            log.warning('rotation start not recorded: %s', type(e).__name__)
+            return _rollback(vault, stored, version,
+                             f'the rotation could not be recorded ({type(e).__name__})')
         try:
             return _after_write(chosen, credential, vault, stored, old, new, version, device,
                                 connect)
@@ -134,6 +148,32 @@ def rotate(credential, connect, scheme, port, started=None):
                            f'the rotation broke off ({type(e).__name__})')
     finally:
         credential.drop()
+
+
+class LostWrite(Exception):
+    """The next version may be stored, holding a password the device never
+    got, and writing the old one back failed too."""
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.detail = detail
+
+
+def _lost_write(vault, stored, error):
+    """The first write failed without a check-and-set refusal: it may have
+    landed with its answer lost. The old secret is written back on top of it,
+    which a write that never landed refuses (check-and-set) and harms nothing."""
+    try:
+        vault.write(stored, cas=vault.version + 1)
+    except openbao.StaleVersion:
+        pass        # the first write never landed
+    except Exception as e:  # noqa: BLE001
+        return LostWrite(f'storing the next version failed ({type(error).__name__}) and so did '
+                         f'writing the old one back ({type(e).__name__}): version '
+                         f'{vault.version + 1} may hold a password the device never got; '
+                         f'version {vault.version} holds the one it has')
+    return RotationError(f'The next version was not stored ({type(error).__name__}); '
+                         'nothing was changed.')
 
 
 def _rollback(vault, stored, version, why):
@@ -151,18 +191,31 @@ def _settle(chosen, credential, vault, stored, old, new, version, connect, why):
     """Which password the device takes now decides what OpenBao keeps.
     `why` is None after rotate steps that succeeded."""
     said = why or 'the change was made'
-    if _try_sign_in(chosen, credential, new, connect):
-        if _try_sign_in(chosen, credential, old, connect):
+    with_new = _try_sign_in(chosen, credential, new, connect)
+    if with_new == 'ok':
+        with_old = _try_sign_in(chosen, credential, old, connect)
+        if with_old == 'ok':
             return {'result': 'error', 'version': version,
                     'detail': f'{said}; both passwords sign in, so nothing proves the change: '
                               f'version {version} (new) is kept'}
+        if with_old == 'unreachable':
+            return {'result': 'error', 'version': version,
+                    'detail': f'{said}; the new password signs in, but the device stopped '
+                              f'answering before the old one could be tried: version {version} '
+                              '(new) is kept'}
         return {'result': 'ok', 'version': version,
                 'detail': 'rotated' if why is None else f'rotated, though {why}'}
-    if _try_sign_in(chosen, credential, old, connect):
+    with_old = _try_sign_in(chosen, credential, old, connect)
+    if with_old == 'ok':
         return _rollback(vault, stored, version, why or 'the new password did not sign in')
+    if 'unreachable' in (with_new, with_old):
+        return {'result': 'error', 'version': version,
+                'detail': f'{said}; the device could not be reached to tell which password it '
+                          f'takes (new: {with_new}, old: {with_old}): versions {vault.version} '
+                          f'(old) and {version} (new) are both kept'}
     return {'result': 'error', 'version': version,
-            'detail': f'{said}; neither password signs in now: versions {vault.version} (old) '
-                      f'and {version} (new) are both kept'}
+            'detail': f'{said}; the device refuses both passwords now: versions {vault.version} '
+                      f'(old) and {version} (new) are both kept'}
 
 
 def _after_write(chosen, credential, vault, stored, old, new, version, device, connect):
@@ -170,7 +223,7 @@ def _after_write(chosen, credential, vault, stored, old, new, version, device, c
         session = _signs_in(chosen, credential, old, device)
     except LoginRefused as e:
         return _rollback(vault, stored, version, f'the device refused the current password ({e})')
-    except (RecipeError, requests.RequestException) as e:
+    except Exception as e:  # noqa: BLE001 -- no rotate step has run: the old one stands
         return _rollback(vault, stored, version, f'signing in failed ({type(e).__name__})')
     changed = True
     try:

@@ -144,6 +144,37 @@ def _named(e, out):
         _named(e[2], out)
 
 
+def vars_in(t):
+    """The captured values a template uses, in order."""
+    out = []
+
+    def walk(e):
+        if e[0] == 'terms':
+            out.extend(v for k, v in e[1] if k == 'var')
+        elif e[0] != 'basic':
+            walk(e[2])
+
+    for piece in _template(t):
+        if not isinstance(piece, str):
+            walk(piece)
+    return out
+
+
+def _uses_known(r, at, known, missing):
+    """Every {{var.x}} in a request's path, headers and body is in `known`."""
+    parts = [('path', r.get('path'))] + [('a header', v) for v in (r.get('headers') or {}).values()]
+    if r.get('body') is not None:
+        parts.append(('body', r['body']))
+    for what, t in parts:
+        for v in vars_in(t) if isinstance(t, str) else ():
+            if v not in known:
+                raise RecipeError(f'{at}: {what} uses var {v}, which {missing}')
+
+
+def _captured(steps):
+    return {name for s in steps for name in (s.get('capture') or {})}
+
+
 def credentials_in(t):
     out = []
     for piece in _template(t):
@@ -414,6 +445,10 @@ def check(r, declared=None):
                     raise RecipeError(f'{what} uses credential {c}, which the recipe does not name')
 
         _check_steps(steps, 'rotate: step', named_or_new)
+        known = _captured(r['form']['steps'])
+        for i, step in enumerate(steps):
+            _uses_known(step, f'rotate: step {i}', known, 'no step before it captures')
+            known |= _captured([step])
         policy = _only(rotate.get('password') or {}, ('length', 'symbols'), 'rotate.password')
         length = policy.get('length', 24)
         if not isinstance(length, int) or isinstance(length, bool) or not 12 <= length <= 64:
@@ -426,6 +461,8 @@ def check(r, declared=None):
     if logout is not None:
         _only(logout, ('method', 'path', 'headers', 'body'), 'logout')
         _request(logout, 'logout', none)
+        if 'form' in r:
+            _uses_known(logout, 'logout', _captured(r['form']['steps']), 'no form step captures')
     return r
 
 
@@ -453,6 +490,8 @@ def check_manifest(manifest):
         raise RecipeError('An integration manifest has 1 to 8 login recipes.')
     props = ((manifest.get('credentials') or {}).get('properties'))
     declared = set(props) if isinstance(props, dict) else set()
+    if 'new_password' in declared:
+        raise RecipeError("credentials declares new_password, which is the platform's to make")
     seen = set()
     for i, r in enumerate(login):
         try:
@@ -712,10 +751,13 @@ def _run_steps(steps, device, creds, secrets, var, where='step', plain=False):
             raise LoginRefused(f'{at}: status {response.status_code}')
         if expect.get('cookie') and not any(c['name'] == expect['cookie'] for c in device.cookies):
             raise LoginRefused(f'{at}: no cookie {expect["cookie"]}')
+        change = where.startswith('rotate')
         if expect.get('body') and expect['body'] not in text:
-            raise LoginRefused(f'{at}: the page is not the one a sign-in leads to')
+            raise LoginRefused(f'{at}: the page is not the one a '
+                               f'{"password change" if change else "sign-in"} leads to')
         if expect.get('not_body') and expect['not_body'] in text:
-            raise LoginRefused(f'{at}: the device refused the sign-in')
+            raise LoginRefused(f'{at}: the device refused the '
+                               f'{"password change" if change else "sign-in"}')
         if plain and i == len(steps) - 1 and not new:
             raise LoginRefused(f'{at}: the device set no session cookie')
         for name, c in (s.get('capture') or {}).items():

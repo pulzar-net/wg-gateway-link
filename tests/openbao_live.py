@@ -151,8 +151,8 @@ def run(addr, key, work):
         rotation.write({**rotation.stored, 'secret': 'stale'}, cas=rotation.version)
         check('...refusing a stale check-and-set', False)
     except Exception as e:  # noqa: BLE001
-        check('...refusing a stale check-and-set', type(e).__name__ in ('InvalidRequest',
-                                                                        'Forbidden'), e)
+        check('...refusing a stale check-and-set as StaleVersion',
+              isinstance(e, openbao.StaleVersion), repr(e))
     rotation.done()
     made = credentials.parse({'kind': 'form', 'grant': grant()},
                              allowed=credentials.HTTP_KINDS, gateway_id='g1')

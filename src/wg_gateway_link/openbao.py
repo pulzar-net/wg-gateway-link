@@ -75,6 +75,10 @@ class GrantError(ValueError):
     """A grant this service will not redeem. The message never quotes it."""
 
 
+class StaleVersion(GrantError):
+    """A write's check-and-set named a version that is no longer current."""
+
+
 def enabled():
     return bool(ADDR)
 
@@ -244,10 +248,16 @@ class Redeemed:
 
     def write(self, data, cas):
         """Store the next version (a rotation's), with check-and-set."""
+        import hvac
         if self._token is None:
             raise GrantError('This grant does not write.')
-        answer = _client(self._token).secrets.kv.v2.create_or_update_secret(
-            self.path, data, cas=cas, mount_point=KV_MOUNT)
+        try:
+            answer = _client(self._token).secrets.kv.v2.create_or_update_secret(
+                self.path, data, cas=cas, mount_point=KV_MOUNT)
+        except hvac.exceptions.InvalidRequest as e:
+            if 'check-and-set' in str(e):
+                raise StaleVersion('check-and-set: not the current version') from None
+            raise
         return answer['data']['version']
 
     def done(self):

@@ -12,7 +12,11 @@ and OpenBao stood in for (openbao_live.py has the real one's check-and-set):
   - a gateway unreachable before the write changes nothing;
   - an unexpected error after the write still ends on the password that works;
   - a device that takes any password is not "proved": the result says so;
-  - credential.rotate.start names both versions before the device is touched.
+  - credential.rotate.start names both versions before the device is touched;
+  - a write whose answer is lost, or a start event that can't be written,
+    leaves the old password current;
+  - an error in the first sign-in rolls back even with the device then gone;
+  - a device that stops answering is said to be unreachable, not refusing.
 
     python tests/test_rotation.py
 """
@@ -42,6 +46,8 @@ from wg_gateway_link.auth import caller  # noqa: E402
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 DEVICE = {'password': 'old-pass-1234', 'mode': 'ok', 'sessions': set(), 'logouts': 0}
 KV = {}
+# What the next writes do: 'lost' stores and raises, 'away' raises unstored.
+FAULTS = []
 
 
 class Device(BaseHTTPRequestHandler):
@@ -111,9 +117,14 @@ class Vault(openbao.Redeemed):
 
     def write(self, data, cas):
         versions = KV[self.path]
+        fault = FAULTS.pop(0) if FAULTS else None
+        if fault == 'away':
+            raise ConnectionError('OpenBao away')
         if cas != len(versions):
-            raise openbao.GrantError('check-and-set: not the current version')
+            raise openbao.StaleVersion('check-and-set: not the current version')
         versions.append(dict(data))
+        if fault == 'lost':
+            raise TimeoutError('the answer was lost')
         return len(versions)
 
     def done(self):
@@ -169,8 +180,44 @@ def check(name, ok, detail=''):
     print(f'  ok    {name}')
 
 
+def refused_recipe(recipe, message, declared=('username', 'password')):
+    try:
+        recipes.check(recipe, set(declared) if declared is not None else None)
+    except recipes.RecipeError as e:
+        assert message in str(e), (message, str(e))
+        return
+    raise AssertionError(f'accepted: {message}')
+
+
+def check_validation():
+    step = lambda **extra: {'method': 'POST', 'path': '/admin/password', 'headers': FORM,  # noqa: E731
+                            'body': 'new={{urlenc:credential.new_password}}', **extra}
+    refused_recipe({**RECIPE, 'rotate': {'steps': [step(body='t={{var.nope}}')]}},
+                   'rotate: step 0: body uses var nope, which no step before it captures')
+    refused_recipe({**RECIPE, 'rotate': {'steps': [step(path='/{{var.later}}'),
+                                                   step(capture={'later': {'from': 'header', 'name': 'x'}})]}},
+                   'rotate: step 0: path uses var later, which no step before it captures')
+    recipes.check({**RECIPE, 'rotate': {'steps': [step(capture={'t': {'from': 'header', 'name': 'x'}}),
+                                                  step(headers={'x-t': '{{var.t}}'})]}},
+                  {'username', 'password'})
+    refused_recipe({**RECIPE, 'logout': {'method': 'POST', 'path': '/logout', 'headers': {'x': '{{var.nope}}'}}},
+                   'logout: a header uses var nope, which no form step captures')
+    refused_recipe({**RECIPE, 'credentials': ['username', 'password', 'new_password']},
+                   "new_password is the platform's to make", declared=None)
+    try:
+        recipes.check_manifest({'schema': 1, 'id': 'x', 'version': '1', 'name': 'x', 'vendor': 'x',
+                                'runs': {}, 'login': [RECIPE], 'credentials': {
+                                    'type': 'object', 'properties': {'username': {}, 'password': {},
+                                                                     'new_password': {}}}})
+        raise AssertionError('a manifest declared new_password')
+    except recipes.RecipeError as e:
+        assert str(e) == "credentials declares new_password, which is the platform's to make", str(e)
+    print('  ok    rotate and logout use only captured vars; new_password is never declared')
+
+
 def main():
     print('rotation')
+    check_validation()
     reset()
     answer = rotate()
     versions = KV['dealer-17/hub-admin']
@@ -287,6 +334,82 @@ def main():
     check('a device that takes any password is not proved', answer.status_code == 502
           and answer.json()['result'] == 'error' and 'both passwords sign in' in answer.json()['detail']
           and KV['dealer-17/hub-admin'][-1]['secret'] == DEVICE['password'], answer.text)
+
+    reset()
+    FAULTS[:] = ['lost']
+    answer = rotate()
+    versions = KV['dealer-17/hub-admin']
+    check('a write stored with its answer lost is written back', answer.status_code == 422
+          and versions[-1]['secret'] == 'old-pass-1234' and len(versions) == 3
+          and DEVICE['password'] == 'old-pass-1234', (answer.text, versions))
+    reset()
+    FAULTS[:] = ['away']
+    answer = rotate()
+    check('...and one that never landed is left alone', answer.status_code == 422
+          and len(KV['dealer-17/hub-admin']) == 1, answer.text)
+    reset()
+    FAULTS[:] = ['lost', 'away']
+    answer = rotate()
+    FAULTS.clear()
+    check('...and when the write-back fails too, it says so', answer.status_code == 502
+          and 'may hold a password the device never got' in answer.json()['detail'], answer.text)
+
+    reset()
+    real_emit = audit.emit
+
+    def no_start(event, **fields):
+        if event == 'credential.rotate.start':
+            raise OSError('audit sink full')
+        return real_emit(event, **fields)
+
+    audit.emit = no_start
+    try:
+        answer = rotate()
+    finally:
+        audit.emit = real_emit
+    check('a start event that cannot be written undoes the write', answer.status_code == 409
+          and KV['dealer-17/hub-admin'][-1]['secret'] == 'old-pass-1234'
+          and DEVICE['password'] == 'old-pass-1234', answer.text)
+
+    reset()
+    import requests
+    from wg_gateway_link import rotation
+    real_signs_in, real_device = rotation._signs_in, recipes.Device
+    made = []
+
+    def first_breaks(*args, **kwargs):
+        raise RuntimeError('boom')
+
+    def once_only(*args, **kwargs):
+        made.append(1)
+        if len(made) > 1:
+            raise requests.ConnectionError('gone')
+        return real_device(*args, **kwargs)
+
+    rotation._signs_in, recipes.Device = first_breaks, once_only
+    try:
+        answer = rotate()
+    finally:
+        rotation._signs_in, recipes.Device = real_signs_in, real_device
+    check('an error in the first sign-in rolls back, the device then gone', answer.status_code == 409
+          and KV['dealer-17/hub-admin'][-1]['secret'] == 'old-pass-1234', answer.text)
+
+    reset()
+    real_steps = recipes._run_steps
+
+    def then_gone(steps, *args, **kwargs):
+        if 'rotate: step' in args:
+            recipes.Device = lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError('gone'))
+            raise requests.ConnectionError('gone')
+        return real_steps(steps, *args, **kwargs)
+
+    recipes._run_steps = then_gone
+    try:
+        answer = rotate()
+    finally:
+        recipes._run_steps, recipes.Device = real_steps, real_device
+    check('a device that stops answering is unreachable, not refusing', answer.status_code == 502
+          and 'could not be reached' in answer.json()['detail'], answer.text)
     print('rotation: ok')
 
 

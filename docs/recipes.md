@@ -115,7 +115,9 @@ current password, whose templates name the new one as
 ```
 
 A recipe that rotates must carry a `check`, which proves the new password, and
-may not name `new_password` in its `credentials`. `POST
+may not name `new_password` in its `credentials` (nor may a manifest's
+credentials schema declare it). A rotate step uses only values a form step or
+an earlier rotate step captured, and `logout` only what a form step captured. `POST
 /gateways/{id}/credentials/rotate` runs it (docs/openbao.md, Rotation).
 
 ## WebAssembly recipes
