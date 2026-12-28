@@ -65,6 +65,8 @@ A step:
 | `extract` | `name: {from, ...}` → `{{var.name}}`: `body` with `regex` (group 1), `json` with `pointer`, `header` or `cookie` with `name`. |
 | `expect` | Checked on this step's answer before the next step: `status` (a list), `cookie`, `newCookie`, `bodyHas`, `bodyNot`, `locationNot` (patterns). Unset: any 2xx or 3xx. |
 
+Patterns are [RE2](https://github.com/google/re2/wiki/Syntax), matched in time linear in the answer, so no recipe can stall the service on a page the device sends. RE2 has no backreferences or lookaround.
+
 Cookies the device sets during the sign-in go into the session jar. Patterns
 are Python regular expressions of at most 512 characters, matched against at
 most 1 MiB of the device's answer: keep them simple (no nested repeats), since

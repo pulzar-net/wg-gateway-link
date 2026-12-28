@@ -37,13 +37,33 @@ jobs:
     runs-on: ubuntu-latest
     env:
       KUBECONFORM: v0.6.7
+      # The schemas, pinned to one commit of yannh/kubernetes-json-schema and
+      # fetched once into the cache: the chart's kinds only.
+      SCHEMAS_REF: d1c4696e4196b30341bd6831f1eaead0585ce936
+      SCHEMAS_KIND_FILES: >-
+        configmap-v1 deployment-apps-v1 networkpolicy-networking-v1
+        persistentvolumeclaim-v1 secret-v1 service-v1
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v4
       - name: kubeconform
         run: |
-          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM}/kubeconform-linux-amd64.tar.gz" \
+          curl -sSfL --retry 5 --retry-all-errors \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM}/kubeconform-linux-amd64.tar.gz" \
             | tar -xz -C /usr/local/bin kubeconform
+      - uses: actions/cache@v6
+        id: schemas
+        with:
+          path: ${{ runner.temp }}/schemas
+          key: k8s-schemas-${{ env.SCHEMAS_REF }}-${{ hashFiles('.github/workflows/ci.yml') }}
+      - name: schemas
+        if: steps.schemas.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/schemas"
+          for kind in $SCHEMAS_KIND_FILES; do
+            curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/schemas/$kind.json" \
+              "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/${SCHEMAS_REF}/v1.31.0-standalone-strict/$kind.json"
+          done
       - name: lint, render and validate every CI values file
         run: |
           set -e
@@ -51,7 +71,8 @@ jobs:
             echo "::group::$values"
             helm lint --strict charts/wg-gateway-link -f "$values"
             helm template gwl charts/wg-gateway-link -f "$values" \
-              | kubeconform -strict -summary -kubernetes-version 1.31.0
+              | kubeconform -strict -summary \
+                  -schema-location "$RUNNER_TEMP/schemas/{{.ResourceKind}}{{.KindSuffix}}.json"
             echo "::endgroup::"
           done
       - name: refusals

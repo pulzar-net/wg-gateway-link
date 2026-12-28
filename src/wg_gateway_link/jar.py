@@ -34,7 +34,9 @@ import secrets
 import threading
 import time
 
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +47,17 @@ MIN_IDLE, MAX_IDLE, DEFAULT_IDLE = 30, 1800, int(os.getenv('SESSION_IDLE_SECONDS
 MAX_TTL, DEFAULT_TTL = 12 * 3600, int(os.getenv('SESSION_TTL_SECONDS', '3600'))
 COOKIE = os.getenv('SESSION_COOKIE', 'gwl_session')
 _ID_BYTES = 32
+# A record's cookies: a device that sets more is not one we keep up with.
+MAX_COOKIES = 64
+MAX_COOKIE_BYTES = 4096
+# A touch rewrites the record only when it would move the idle deadline by
+# more than this, so a page's parallel requests mostly only read.
+TOUCH_SLACK = 5
+
+
+def _derive(key, purpose):
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=f'wg-gateway-link jar {purpose}'.encode()).derive(key)
 
 
 def _load_key():
@@ -163,14 +176,16 @@ class Jar:
     def __init__(self, url=None, key=None):
         url = os.getenv('SESSION_STORE_URL', '').strip() if url is None else url
         self._store = _Redis(url) if url else _Memory()
-        self._key = key or _load_key()
-        self._aead = AESGCM(self._key)
+        master = key or _load_key()
+        # One key seals, another names: neither use can stand in for the other.
+        self._aead = AESGCM(_derive(master, 'seal'))
+        self._name_key = _derive(master, 'name')
         self.shared = bool(url)
 
     # ── names and sealing ──────────────────────────────────────────────────
 
     def _name(self, session_id):
-        digest = hmac.new(self._key, session_id.encode(), hashlib.sha256).hexdigest()
+        digest = hmac.new(self._name_key, session_id.encode(), hashlib.sha256).hexdigest()
         return f'{PREFIX}:s:{digest}'
 
     def _seal(self, name, record):
@@ -210,23 +225,39 @@ class Jar:
 
     def get(self, session_id, touch=True):
         """The live record, its idle clock restarted; None when it is gone
-        or past either deadline."""
+        or past either deadline.
+
+        Every write of a record happens under its lock, after reading it
+        again there: a touch never puts back a record that was just closed,
+        or cookies older than the ones just stored.
+        """
         if not valid_id(session_id):
             return None
         name = self._name(session_id)
         record = self._open(name, self._store.get(name))
-        if record is None or record.get('idleUntil', 0) <= time.time():
+        now = time.time()
+        if record is None or record.get('idleUntil', 0) <= now:
             return None
-        if touch:
+        if not touch:
+            return record
+        wanted = min(now + record['idle'], record['expires'])
+        if wanted - record['idleUntil'] <= TOUCH_SLACK:
+            return record
+        with self._store.lock(name):
+            record = self._open(name, self._store.get(name))
+            if record is None or record.get('idleUntil', 0) <= time.time():
+                return None
             self._put(name, record)
-        return record
+            return record
 
     def update(self, session_id, change):
         """Apply change(record) under the session's lock and store the result."""
+        if not valid_id(session_id):
+            return None
         name = self._name(session_id)
         with self._store.lock(name):
             record = self._open(name, self._store.get(name))
-            if record is None:
+            if record is None or record.get('idleUntil', 0) <= time.time():
                 return None
             change(record)
             self._put(name, record)
@@ -237,17 +268,22 @@ class Jar:
         if not valid_id(session_id):
             return None
         name = self._name(session_id)
-        record = self._open(name, self._store.get(name))
-        self._store.delete(name)
+        with self._store.lock(name):
+            record = self._open(name, self._store.get(name))
+            self._store.delete(name)
         return record
 
     def idle_expired(self):
         """(name, record) for sessions past their idle deadline, taken out of
-        the store: the sweeper signs each out of its device."""
+        the store: the sweeper signs each out of its device. One touched
+        since the listing is left alone."""
         out = []
         for name in self._store.idle_before(time.time()):
-            record = self._open(name, self._store.get(name))
-            self._store.delete(name)
+            with self._store.lock(name):
+                record = self._open(name, self._store.get(name))
+                if record is not None and record.get('idleUntil', 0) > time.time():
+                    continue
+                self._store.delete(name)
             if record is not None:
                 out.append((name, record))
         return out
@@ -283,9 +319,11 @@ def absorb(cookies, set_cookie_headers, request_path='/'):
                 except (TypeError, ValueError):
                     pass
             cookies[:] = [c for c in cookies if not (c['name'] == name and c['path'] == path)]
-            if expires is None or expires > now:
+            if (expires is None or expires > now) and len(name) + len(morsel.value) <= MAX_COOKIE_BYTES:
                 cookies.append({'name': name, 'value': morsel.value, 'path': path,
                                 'expires': expires})
+    # The newest win.
+    del cookies[:-MAX_COOKIES]
     return cookies
 
 

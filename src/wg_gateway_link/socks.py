@@ -40,7 +40,7 @@ import time
 
 from asyncio_socks_server import Addon, Address, Connection, Server
 
-from . import audit
+from . import audit, reach
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,15 @@ def _never(address):
             or address.is_unspecified or address.is_reserved)
 
 
+def _ours():
+    """Ranges a site's box must never be asked to dial: the gateways' own
+    tunnel addresses (other sites), the cluster, and the hub."""
+    ranges = list(reach._ALLOWED) + list(reach._CLUSTER)
+    if reach.HUB_ADDRESS:
+        ranges.append(ipaddress.ip_interface(reach.HUB_ADDRESS).network)
+    return ranges
+
+
 def parse_allow(entries):
     """[(network, ports or None)] from the caller's allow list, or Refused."""
     if not isinstance(entries, list) or not entries or len(entries) > MAX_ALLOW:
@@ -86,6 +95,8 @@ def parse_allow(entries):
             raise Refused(f'{network} is wider than a LAN (/{widest} at most).')
         if not network.is_private or _never(network.network_address):
             raise Refused(f'{network} is not a LAN range.')
+        if any(network.version == o.version and network.overlaps(o) for o in _ours()):
+            raise Refused(f'{network} overlaps the gateways\' own or the cluster\'s ranges.')
         ports = entry.get('ports')
         if ports is not None and not (
                 isinstance(ports, list) and 0 < len(ports) <= 64 and all(

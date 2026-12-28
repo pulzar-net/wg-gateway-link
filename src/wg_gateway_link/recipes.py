@@ -38,6 +38,7 @@ in a path or query (those are logged by somebody) and never in `inject` or
 """
 
 import base64
+import functools
 import json
 import logging
 import os
@@ -45,6 +46,7 @@ import re
 import time
 from pathlib import Path
 
+import re2
 import requests
 from requests.auth import HTTPDigestAuth
 
@@ -94,6 +96,32 @@ def render(value, context, secret_ok):
     return value
 
 
+_MENTION = re.compile(r'\{\{\s*credential\s*\.\s*([A-Za-z0-9_]*)')
+
+
+def _mentions(value, field=None):
+    """Whether any text in value names the credential (or that field of it),
+    however the template is spaced."""
+    if isinstance(value, str):
+        return any(field is None or m.group(1) == field for m in _MENTION.finditer(value))
+    if isinstance(value, dict):
+        return any(_mentions(k, field) or _mentions(v, field) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_mentions(v, field) for v in value)
+    return False
+
+
+@functools.lru_cache(maxsize=256)
+def _compiled(pattern):
+    # RE2: linear in the text, whatever the pattern, so a recipe cannot stall
+    # the service on a page the device controls. No backreferences or lookaround.
+    return re2.compile(pattern)
+
+
+def _search(pattern, text):
+    return _compiled(pattern).search(text)
+
+
 def redact(text, secret):
     return text.replace(secret, '[credential]') if secret and text else text
 
@@ -125,9 +153,8 @@ def _request_shape(step, where):
     query = step.get('query', {})
     if not isinstance(query, dict):
         raise RecipeError(f'{where}.query is an object.')
-    for part in (path, json.dumps(query)):
-        if '{{credential.secret' in part.replace(' ', ''):
-            raise RecipeError(f'{where}: the secret never goes in a path or query.')
+    if _mentions(path, 'secret') or _mentions(query, 'secret'):
+        raise RecipeError(f'{where}: the secret never goes in a path or query.')
     return step
 
 
@@ -135,9 +162,9 @@ def _pattern(value, where):
     if not isinstance(value, str) or len(value) > 512:
         raise RecipeError(f'{where} is a pattern of at most 512 characters.')
     try:
-        re.compile(value)
-    except re.error as e:
-        raise RecipeError(f'{where} is not a pattern: {e}') from None
+        _compiled(value)
+    except re2.error as e:
+        raise RecipeError(f'{where} is not a pattern RE2 takes: {e}') from None
 
 
 def _finish_shape(inject, logout):
@@ -149,11 +176,11 @@ def _finish_shape(inject, logout):
             isinstance(k, str) and _HEADER.match(k) and k.lower() not in _FORBIDDEN_HEADERS
             and isinstance(v, str) for k, v in inject.get('headers', {}).items()):
         raise RecipeError('inject is {"headers": {...}} of text values.')
-    if '{{credential.' in json.dumps(inject).replace(' ', ''):
+    if _mentions(inject):
         raise RecipeError('The credential is never injected; extract a token instead.')
     if logout is not None:
         _request_shape(logout, 'logout')
-        if '{{credential.' in json.dumps(logout).replace(' ', ''):
+        if _mentions(logout):
             raise RecipeError('logout cannot use the credential.')
 
 
@@ -292,7 +319,7 @@ class DeclarativePlanner:
             source = rule['from']
             value = None
             if source == 'body':
-                match = re.search(rule['regex'], response['body'])
+                match = _search(rule['regex'], response['body'])
                 value = match.group(1) if match and match.groups() else None
             elif source == 'json':
                 try:
@@ -323,12 +350,12 @@ class DeclarativePlanner:
             return False
         if rule.get('newCookie') and not response['newCookies']:
             return False
-        if rule.get('bodyHas') and not re.search(rule['bodyHas'], response['body']):
+        if rule.get('bodyHas') and not _search(rule['bodyHas'], response['body']):
             return False
-        if rule.get('bodyNot') and re.search(rule['bodyNot'], response['body']):
+        if rule.get('bodyNot') and _search(rule['bodyNot'], response['body']):
             return False
         location = response['headers'].get('location', '')
-        if rule.get('locationNot') and re.search(rule['locationNot'], location):
+        if rule.get('locationNot') and _search(rule['locationNot'], location):
             return False
         return True
 
@@ -404,17 +431,36 @@ class Device:
         self.http = session
         self.verify = verify
         self.cookies = list(cookies or [])
+        # When the whole exchange must be over (a sign-in sets it); unset, each
+        # request has its own.
+        self.deadline = None
 
     def request(self, method, path, *, headers=None, auth=None, timeout=20, **kwargs):
+        deadline = self.deadline or time.monotonic() + 3 * timeout
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RecipeError('The device answered too slowly.')
         headers = dict(headers or {})
         cookie = jar.cookie_header(self.cookies, path.split('?')[0])
         if cookie:
             headers['Cookie'] = cookie
         response = self.http.request(method, self.base + path, headers=headers, auth=auth,
                                      allow_redirects=False, verify=self.verify,
-                                     timeout=timeout, stream=True, **kwargs)
-        body = response.raw.read(MAX_BODY, decode_content=True) or b''
-        response.close()
+                                     timeout=min(timeout, left), stream=True, **kwargs)
+        try:
+            # In chunks against the deadline: a device that trickles its answer
+            # does not hold a worker for longer than the exchange may take.
+            chunks, size = [], 0
+            for chunk in response.raw.stream(16384, decode_content=True):
+                chunks.append(chunk)
+                size += len(chunk)
+                if size >= MAX_BODY:
+                    break
+                if time.monotonic() > deadline:
+                    raise RecipeError('The device answered too slowly.')
+            body = b''.join(chunks)[:MAX_BODY]
+        finally:
+            response.close()
         set_cookies = response.raw.headers.getlist('Set-Cookie') if hasattr(
             response.raw.headers, 'getlist') else []
         before = {c['name'] for c in self.cookies}
@@ -528,6 +574,7 @@ def sign_in(credential, device):
         event = {'event': 'login', 'step': 0, 'username': credential.username,
                  'response': None, 'vars': {}}
         deadline = time.monotonic() + LOGIN_SECONDS
+        device.deadline = deadline
         for step in range(MAX_STEPS + 1):
             answer = planner.answer(event)
             if 'refused' in answer:
@@ -553,7 +600,9 @@ def sign_in(credential, device):
                                   'headers': {k.lower(): redact(v, secret)
                                               for k, v in response.headers.items()},
                                   'body': redact(body, secret),
-                                  'cookies': {c['name']: c['value'] for c in device.cookies},
+                                  # Some devices keep the password in a cookie.
+                                  'cookies': {c['name']: redact(c['value'], secret)
+                                              for c in device.cookies},
                                   'newCookies': sorted(new)}}
         raise RecipeError('The recipe took too many steps.')
     finally:

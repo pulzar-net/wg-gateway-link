@@ -1050,7 +1050,9 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
             **request_kwargs,
         )
     except requests.RequestException as e:
-        log.warning('proxy to %s failed: %s', url, e)
+        # Not the message: requests puts the query string in it.
+        log.warning('proxy to %s:%s/%s failed: %s', target['mgmt_host'], port,
+                    path.split('/', 1)[0], type(e).__name__)
         if _never_connected(e):
             return _failure(request, 'offline',
                             f"No answer from {target['mgmt_host']}:{port}: the device is off, "
@@ -1080,6 +1082,9 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
     if (cached_as and upstream.status_code == 200
             and 'immutable' in (upstream.headers.get('Cache-Control') or '')):
         content = await run_in_threadpool(upstream.raw.read, decode_content=False)
+        # A cached asset is served to every caller on this model: never with
+        # one device's cookies.
+        headers = [(k, v) for k, v in headers if k.lower() != 'set-cookie']
         _assets.put(cached_as, headers, content)
         return _passed_on(200, headers, content=content)
     return _passed_on(upstream.status_code, headers,
@@ -1222,11 +1227,12 @@ def ui_socket(ws, gateway_id, path=''):
             'mgmtUiPort': ws.headers.get('X-Gateway-Ui-Port'),
             'mgmtUiScheme': ws.headers.get('X-Gateway-Ui-Scheme'),
             'model': ws.headers.get('X-Gateway-Model'),
+            'mgmtUiVerify': ws.headers.get('X-Gateway-Ui-Verify'),
         })
     except UnreachableHost as e:
         ws.close(reason=1008, message=str(e)[:120])
         return
-    port = target['mgmt_ui_port']
+    port = _ui_port(target)
     if not port:
         ws.close(reason=1008, message='No web UI')
         return
@@ -1234,16 +1240,26 @@ def ui_socket(ws, gateway_id, path=''):
     session_id = ws.headers.get('X-Gateway-Session') or _cookie(ws.headers, jars.COOKIE)
     if session_id:
         record = _jar.get(session_id)
-        if (record is None or record.get('gatewayId') != gateway_id
-                or (record.get('target') or {}).get('host') != target['mgmt_host']):
+        if record is None:
             ws.close(reason=1008, message='Session ended')
             return
+        # The whole target, as the proxy holds it: LAN devices behind one box
+        # share its address and differ by port.
+        if record.get('gatewayId') != gateway_id or record.get('target') != _jar_target(target, port):
+            ws.close(reason=1008, message='This session is for another device')
+            return
+    try:
+        tls = device_http.tls_context(
+            target['mgmt_ui_verify'] if target['mgmt_ui_scheme'] == 'https' else None)
+    except device_http.NoConsoleCA as e:
+        ws.close(reason=1008, message=str(e)[:120])
+        return
     url = device_socket(target, port, path, ws.query_string)
     try:
         device = simple_websocket.Client.connect(url, headers=_socket_headers(ws, record, '/' + path),
-                                                 ssl_context=_insecure_tls())
+                                                 ssl_context=tls or _insecure_tls())
     except Exception as e:                      # noqa: BLE001
-        log.warning('socket to %s failed: %s', url, e)
+        log.warning('socket to %s:%s failed: %s', target['mgmt_host'], port, type(e).__name__)
         ws.close(reason=1011, message='No answer from the device')
         return
     log.info('socket opened to %s for %s', path or '/', gateway_id)

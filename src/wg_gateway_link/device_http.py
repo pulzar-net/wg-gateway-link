@@ -11,6 +11,7 @@ session's sealed jar (jar.py), and to nothing else.
 import http.cookiejar
 import os
 import re
+import ssl
 import threading
 
 import requests
@@ -98,6 +99,30 @@ def session_for(name, pooled=None):
             session.mount('https://', NamedAdapter(name))
             _named[name] = session
     return session, CONSOLE_CA
+
+
+class _NamedContext(ssl.SSLContext):
+    """Checks the console's certificate against its name, not the tunnel
+    address a socket client would otherwise send."""
+
+    console_name = None
+
+    def wrap_socket(self, sock, *args, server_hostname=None, **kwargs):
+        return super().wrap_socket(sock, *args, server_hostname=self.console_name, **kwargs)
+
+
+def tls_context(name):
+    """An SSL context for a WebSocket to a console that must present `name`,
+    or None when it need not (the caller then takes the device's own)."""
+    if not name:
+        return None
+    if not CONSOLE_CA:
+        raise NoConsoleCA('This device presents a console certificate, and no console CA is '
+                          'configured (CONSOLE_CA_CERT_FILE).')
+    context = _NamedContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.console_name = name
+    context.load_verify_locations(CONSOLE_CA)
+    return context
 
 
 def single():

@@ -84,8 +84,17 @@ def _keys():
     global _jwks
     with _jwks_lock:
         if _jwks is None:
-            url = settings.jwks_url or _discover(settings.issuer)
-            _jwks = PyJWKClient(url, cache_keys=True, headers=_USER_AGENT, timeout=10)
+            try:
+                url = settings.jwks_url or _discover(settings.issuer)
+            except NotConfigured:
+                raise
+            except Exception as e:  # noqa: BLE001 -- the issuer away: unavailable, not a 500
+                log.warning('OIDC discovery failed: %s', type(e).__name__)
+                raise NotConfigured("the issuer's discovery document could not be read") from None
+            # The key set is cached (lifespan 300 s) and refetched for an unknown
+            # kid; no per-key cache, which would keep a retired key trusted.
+            _jwks = PyJWKClient(url, cache_keys=False, cache_jwk_set=True, lifespan=300,
+                                headers=_USER_AGENT, timeout=10)
         return _jwks
 
 

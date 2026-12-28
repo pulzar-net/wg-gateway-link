@@ -166,7 +166,9 @@ def main():
         check('the endpoint is listening', port, port)
         check('/health names it', client.get('/health').json()['socks']['enabled'] is True)
 
-        for bad in (['0.0.0.0/0'], ['8.8.8.8'], ['127.0.0.1'], ['10.0.0.0/8'], ['169.254.1.1'],
+        # tests/run.py: the gateways are 100.96.0.0/16 and 10.0.0.0/8.
+        for bad in (['0.0.0.0/0'], ['8.8.8.8'], ['127.0.0.1'], ['10.9.0.0/24'], ['10.42.0.5'],
+                    ['172.16.0.0/12'], ['169.254.1.1'],
                     [], 'x', [{'address': '192.168.1.5', 'ports': [0]}]):
             r = client.post('/gateways/g1/socks', json={**target, 'allow': bad})
             check(f'allow {bad!r} refused', r.status_code == 400, r.text)
@@ -174,7 +176,7 @@ def main():
 
         r = client.post('/gateways/g1/socks', json={
             **target, 'maxConnections': 1, 'audit': {'dealer': 'd-17'},
-            'allow': ['192.168.1.0/24', {'address': '10.20.0.30', 'ports': [1883]}]})
+            'allow': ['192.168.1.0/24', {'address': '172.16.5.30', 'ports': [1883]}]})
         check('a grant', r.status_code == 200, r.text)
         grant = r.json()
         user, password = grant['username'], grant['password']
@@ -205,13 +207,13 @@ def main():
         time.sleep(0.5)
 
         dialed = len(DIALED)
-        for host, dport, kind in (('192.168.2.5', 443, None), ('10.20.0.30', 22, None),
+        for host, dport, kind in (('192.168.2.5', 443, None), ('172.16.5.30', 22, None),
                                   ('127.0.0.1', 80, None), ('8.8.8.8', 53, None),
                                   ('router.lan', 80, 'domain')):
             ok, rep, s = socks_connect(port, user, password, host, dport, kind)
             s.close()
             check(f'{host}:{dport} is not reached', ok and rep == 2, rep)
-        ok, rep, s = socks_connect(port, user, password, '10.20.0.30', 1883)
+        ok, rep, s = socks_connect(port, user, password, '172.16.5.30', 1883)
         check('an allowed port on an allowed host is', ok and rep == 0, rep)
         s.close()
         time.sleep(0.5)

@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from wg_gateway_link import app as gwlink
 from wg_gateway_link import audit, credentials, device_http, jar, recipes
@@ -176,6 +177,21 @@ def test_recipe_sign_in_keeps_cookies_here():
     other = client.get('/gateways/g2/ui/api/status', headers={**HEADERS, 'X-Gateway-Session': session_id})
     assert other.status_code == 403
 
+    # Another device behind the same box (same address, another port) is refused,
+    # over HTTP and over a socket alike.
+    elsewhere = {**HEADERS, 'X-Gateway-Ui-Port': str(PORT + 1), 'X-Gateway-Session': session_id}
+    assert client.get('/gateways/g1/ui/api/status', headers=elsewhere).status_code == 403
+    real_authorized = gwlink.authorized
+    gwlink.authorized = lambda headers: {'sub': 'svc'}
+    try:
+        with client.websocket_connect('/gateways/g1/ui-ws/', headers=elsewhere) as ws:
+            ws.receive_text()
+        raise AssertionError('the socket was accepted')
+    except WebSocketDisconnect as e:
+        assert e.code == 1008 and 'another device' in (e.reason or ''), (e.code, e.reason)
+    finally:
+        gwlink.authorized = real_authorized
+
     # Another gateway's route cannot end it.
     assert client.delete(f'/gateways/g2/ui-sessions/{session_id}').status_code == 404
     closed = client.delete(f'/gateways/g1/ui-sessions/{session_id}')
@@ -232,6 +248,12 @@ def test_recipes_keep_the_secret_where_it_belongs():
         {**RECIPE, 'steps': [{'method': 'GET', 'path': '/x?p={{credential.secret}}'}]},
         {**RECIPE, 'steps': [{'method': 'GET', 'path': '/x', 'query': {'p': '{{credential.secret}}'}}]},
         {**RECIPE, 'inject': {'headers': {'X-Pass': '{{credential.secret}}'}}},
+        {**RECIPE, 'inject': {'headers': {'X-User': '{{\tcredential.username}}'}}},
+        {**RECIPE, 'inject': {'headers': {'X-User': '{{ credential . username }}'}}},
+        {**RECIPE, 'steps': [{'method': 'GET', 'path': '/x?p={{\tcredential.secret}}'}]},
+        # RE2 only: a backreference or lookaround is refused, not run on the device's page.
+        {**RECIPE, 'steps': [{'method': 'GET', 'path': '/', 'expect': {'bodyHas': '(a+)+\\1'}}]},
+        {**RECIPE, 'steps': [{'method': 'GET', 'path': '/', 'expect': {'bodyNot': '(?=x)y'}}]},
         {**RECIPE, 'logout': {'method': 'POST', 'path': '/logout',
                               'form': {'u': '{{credential.username}}'}}},
         {**RECIPE, 'steps': [{'method': 'GET', 'path': 'http://elsewhere/'}]},
@@ -243,6 +265,10 @@ def test_recipes_keep_the_secret_where_it_belongs():
         except recipes.RecipeError:
             continue
         raise AssertionError(f'accepted {bad}')
+    # A pattern that backtracks for ever under re takes no time under RE2.
+    started = recipes.time.monotonic()
+    assert recipes._search('^(a+)+$', 'a' * 64 + 'b') is None
+    assert recipes.time.monotonic() - started < 1, 'the pattern search was not linear'
     made = credentials.parse({'kind': 'form', 'username': 'u', 'secret': 's'})
     assert 's' not in repr(made).replace('secret=<hidden>', '').replace('username', '')
     for bad in ({'kind': 'ftp', 'username': 'u', 'secret': 's'}, {'kind': 'basic', 'username': 'a:b', 'secret': 's'},
@@ -271,6 +297,67 @@ def test_the_jar_is_sealed_and_expires():
     assert [n for n, _ in store.idle_expired()] == [name] and store.get(session_id) is None
 
 
+def _aged(store, session_id, seconds_left):
+    """Set a record's idle deadline as though its last touch was a while ago."""
+    name = store._name(session_id)
+    record = store._open(name, store._store.get(name))
+    record['idleUntil'] = jar.time.time() + seconds_left
+    store._store.set(name, store._seal(name, record), ex=120)
+    store._store.idle_at(name, record['idleUntil'])
+    return name
+
+
+def _after_first_read(store, action):
+    """The store's next read runs `action` once it has read: what another
+    request did between a touch's read and its write."""
+    real = store._store.get
+    state = {'done': False}
+
+    def get(key):
+        value = real(key)
+        if not state['done']:
+            state['done'] = True
+            action()
+        return value
+    store._store.get = get
+    return real
+
+
+def test_the_jar_loses_no_update_and_raises_no_dead():
+    store = jar.Jar(url='', key=b'k' * 32)
+
+    # A close between a touch's read and its write: the touch does not put it back.
+    session_id, _ = store.create({'gatewayId': 'g', 'cookies': []}, idle=60, ttl=600)
+    _aged(store, session_id, 10)
+    real = _after_first_read(store, lambda: store.delete(session_id))
+    assert store.get(session_id) is None
+    store._store.get = real
+    assert store.get(session_id) is None and not store._store._data, 'a closed session came back'
+
+    # A cookie stored between a touch's read and its write is kept.
+    session_id, _ = store.create({'gatewayId': 'g', 'cookies': []}, idle=60, ttl=600)
+    _aged(store, session_id, 10)
+    real = _after_first_read(store, lambda: store.update(
+        session_id, lambda r: jar.absorb(r['cookies'], ['SID=rotated; Path=/'])))
+    store.get(session_id)
+    store._store.get = real
+    assert jar.cookie_header(store.get(session_id, False)['cookies']) == 'SID=rotated', \
+        'a touch overwrote the cookie just stored'
+
+    # An update after a close stores nothing.
+    store.delete(session_id)
+    assert store.update(session_id, lambda r: r.update(x=1)) is None and not store._store._data
+
+    # The sweeper leaves a session touched since it was listed.
+    session_id, _ = store.create({'gatewayId': 'g', 'cookies': []}, idle=60, ttl=600)
+    name = store._name(session_id)
+    store._store.idle_at(name, 0)
+    assert store.idle_expired() == [] and store.get(session_id, False) is not None
+
+    # Names and seals use different keys.
+    assert store._name_key != b'k' * 32
+
+
 def test_cookie_jar_rules():
     cookies = jar.absorb([], ['A=1; Path=/', 'B=2; Path=/api', 'C=3; Max-Age=0'], '/x')
     assert {c['name'] for c in cookies} == {'A', 'B'}
@@ -278,6 +365,9 @@ def test_cookie_jar_rules():
     assert jar.cookie_header(cookies, '/other') == 'A=1'
     jar.absorb(cookies, ['A=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/'])
     assert jar.cookie_header(cookies, '/') is None
+    many = jar.absorb([], [f'C{i}=v; Path=/' for i in range(jar.MAX_COOKIES + 10)])
+    assert len(many) == jar.MAX_COOKIES and many[-1]['name'] == f'C{jar.MAX_COOKIES + 9}'
+    assert jar.absorb([], ['BIG=' + 'x' * jar.MAX_COOKIE_BYTES]) == []
 
 
 def test_the_shared_pool_keeps_no_cookies():
