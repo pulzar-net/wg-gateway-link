@@ -1,26 +1,34 @@
 """The write-only credential block a caller sends to sign in to a device.
 
     {"kind": "basic" | "digest" | "form" | "ssh-password" | "ssh-key" | "telnet",
-     "username": "admin",
-     "secret": "...",                  # password, or an OpenSSH private key
+     "username": "admin",              # optional: the stored one, else this
+     "grant": "<JWT>",                 # the product's grant: OpenBao holds the secret
      "recipe": "vendor/model@1",       # optional: a login recipe by name
      "recipeDocument": {...},          # optional: a declarative recipe inline
      "form": {"path": "/login", "usernameField": "username",
               "passwordField": "password"}}   # optional: plain form login
 
-It arrives with one request, is used for that request, and is dropped. It is
-never logged, never echoed, and never written anywhere but, for the HTTP
-kinds, the sealed session jar (jar.py), as the least the device needs for the
-rest of the session. Nothing answers with any part of it.
+The secret itself is in OpenBao (openbao.py): the grant is checked when the
+block arrives (device, life, ids, replay) and redeemed when the secret is
+first needed, on the thread that uses it. With CREDENTIAL_INLINE_SECRETS=1 a
+block may carry `secret` itself instead, for deployments without OpenBao.
+
+The secret is used for one request and dropped. It is never logged, never
+echoed, and never written anywhere but, for the HTTP kinds, the sealed session
+jar (jar.py), as the least the device needs for the rest of the session.
 
 Every use is an audit event (audit.py): which kind, for which gateway, for
-whom, and whether the device took it.
+whom (the grant's person, tenant, credential and jti), and whether the device
+took it.
 """
 
 import io
+import os
 import re
 
 import paramiko
+
+from . import openbao
 
 KINDS = ('basic', 'digest', 'form', 'ssh-password', 'ssh-key', 'telnet')
 HTTP_KINDS = ('basic', 'digest', 'form')
@@ -31,6 +39,11 @@ MAX_SECRET = 16 * 1024
 _RECIPE_REF = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?(@[0-9A-Za-z.+-]{1,32})?$')
 _FIELD = re.compile(r'^[A-Za-z0-9_.\[\]-]{1,64}$')
 _PATH = re.compile(r'^/[A-Za-z0-9._~!$&\'()*+,;=:@/%-]{0,511}$')
+INLINE = os.getenv('CREDENTIAL_INLINE_SECRETS', '0') == '1'
+
+# once(key, ttl) -> True the first time a key is claimed: the replay guard,
+# set by the app to the session store's (shared across replicas with Redis).
+once = None
 
 
 class CredentialError(ValueError):
@@ -38,37 +51,92 @@ class CredentialError(ValueError):
 
 
 class Credential:
-    """One credential, for one use. repr() and str() never show the secret."""
+    """One credential, for one use. repr() and str() never show the secret.
 
-    __slots__ = ('kind', 'username', '_secret', 'recipe', 'recipe_document', 'form', 'context',
-                 'report')
+    From a grant, the secret, the stored username and recipe arrive at the
+    first read of `secret`, `username` or `recipe`: the redemption.
+    """
+
+    __slots__ = ('kind', '_username', '_secret', '_recipe', 'recipe_document', 'form', 'context',
+                 'report', '_grant', 'grant_claims', 'use')
 
     def __init__(self, kind, username, secret, recipe=None, recipe_document=None, form=None,
-                 context=None):
+                 context=None, grant=None, grant_claims=None, use=None):
         self.kind = kind
-        self.username = username
+        self._username = username
         self._secret = secret
-        self.recipe = recipe
+        self._recipe = recipe
         self.recipe_document = recipe_document
         self.form = form or {}
         # The caller's audit context ({actor, reason, ...}), echoed into events.
         self.context = context or {}
         # Set by whoever uses it: report(result, **detail) emits the audit event.
         self.report = lambda result, **detail: None
+        self._grant = grant
+        self.grant_claims = grant_claims or {}
+        self.use = use
+
+    def _redeem(self):
+        grant, self._grant = self._grant, None
+        try:
+            redeemed = openbao.redeem(grant, self.grant_claims)
+        except openbao.GrantError as e:
+            raise CredentialError(str(e)) from None
+        except Exception as e:  # noqa: BLE001 -- OpenBao away or answering oddly
+            raise CredentialError(f'The credential could not be fetched ({type(e).__name__}).') from None
+        stored = redeemed.stored if isinstance(redeemed.stored, dict) else {}
+        if stored.get('kind') != self.kind:
+            raise CredentialError(f"The stored credential is not a {self.kind} one.")
+        secret = stored.get('secret')
+        _check_secret(self.kind, secret)
+        if stored.get('username') is not None:
+            _check_username(self.kind, stored['username'])
+            self._username = stored['username']
+        if self._username is None:
+            raise CredentialError('The credential has no usable username.')
+        if self._recipe is None and self.recipe_document is None and stored.get('recipe'):
+            recipe = stored['recipe']
+            if isinstance(recipe, dict):
+                self.recipe_document = recipe
+            elif isinstance(recipe, str) and _RECIPE_REF.fullmatch(recipe):
+                self._recipe = recipe
+        self._secret = secret
+
+    def _ready(self):
+        if self._grant is not None:
+            self._redeem()
 
     @property
     def secret(self):
+        self._ready()
         if self._secret is None:
             raise CredentialError('This credential was already used.')
         return self._secret
 
+    @property
+    def username(self):
+        self._ready()
+        return self._username
+
+    @property
+    def recipe(self):
+        self._ready()
+        return self._recipe
+
+    def audit_fields(self):
+        """What its audit events say of it, without redeeming it."""
+        fields = openbao.describe(self.grant_claims) if self.grant_claims else {}
+        fields['recipe'] = self._recipe or ('inline' if self.recipe_document else None)
+        return fields
+
     def drop(self):
-        """Forget the secret. Python cannot wipe a str; this drops the last
-        reference this object holds."""
+        """Forget the secret, and an unredeemed grant. Python cannot wipe a
+        str; this drops the last reference this object holds."""
         self._secret = None
+        self._grant = None
 
     def __repr__(self):
-        return f'Credential(kind={self.kind!r}, username={self.username!r}, secret=<hidden>)'
+        return f'Credential(kind={self.kind!r}, username={self._username!r}, secret=<hidden>)'
 
     __str__ = __repr__
 
@@ -81,6 +149,26 @@ class Credential:
             except (paramiko.SSHException, ValueError, IndexError, TypeError):
                 continue
         raise CredentialError('The ssh-key secret is not an unencrypted OpenSSH private key.')
+
+
+def _check_username(kind, username):
+    if not isinstance(username, str) or len(username) > MAX_USERNAME or '\x00' in username \
+            or '\r' in username or '\n' in username:
+        raise CredentialError('The credential has no usable username.')
+    if kind in ('basic', 'digest') and ':' in username:
+        raise CredentialError('An HTTP username cannot contain a colon.')
+
+
+def _check_secret(kind, secret):
+    if not isinstance(secret, str) or not secret or len(secret) > MAX_SECRET or '\x00' in secret:
+        raise CredentialError('The credential has no usable secret.')
+    if kind in ('telnet', 'ssh-password') and ('\r' in secret or '\n' in secret):
+        raise CredentialError('A password cannot contain a line break.')
+
+
+def use_of(kind):
+    """The grant `use` a credential kind is redeemed for."""
+    return 'web' if kind in HTTP_KINDS else 'shell'
 
 
 def _context(value):
@@ -98,9 +186,11 @@ def _context(value):
 parse_context = _context
 
 
-def parse(block, allowed=KINDS, context=None):
+def parse(block, allowed=KINDS, context=None, *, gateway_id=None, label=None, use=None,
+          lan=False):
     """A Credential from a request's block, or CredentialError. None when the
-    block is absent."""
+    block is absent. A grant is checked here and claimed once; it is
+    redeemed when the secret is first read."""
     if block is None:
         return None
     if not isinstance(block, dict):
@@ -113,16 +203,33 @@ def parse(block, allowed=KINDS, context=None):
     username = block.get('username')
     if username is None and kind == 'ssh-key':
         username = ''
-    if not isinstance(username, str) or len(username) > MAX_USERNAME or '\x00' in username \
-            or '\r' in username or '\n' in username:
-        raise CredentialError('The credential has no usable username.')
-    secret = block.get('secret')
-    if not isinstance(secret, str) or not secret or len(secret) > MAX_SECRET or '\x00' in secret:
-        raise CredentialError('The credential has no usable secret.')
-    if kind in ('basic', 'digest') and ':' in username:
-        raise CredentialError('An HTTP username cannot contain a colon.')
-    if kind in ('telnet', 'ssh-password') and ('\r' in secret or '\n' in secret):
-        raise CredentialError('A password cannot contain a line break.')
+    if username is not None:
+        _check_username(kind, username)
+
+    grant, claims, secret = block.get('grant'), None, None
+    if grant is not None and 'secret' in block:
+        raise CredentialError('Send a grant or a secret, not both.')
+    use = use or use_of(kind)
+    if grant is not None:
+        if lan and not label:
+            raise CredentialError("A grant for a device behind the gateway needs the device's label.")
+        if not openbao.enabled():
+            raise CredentialError('This service redeems no grants (OPENBAO_ADDR).')
+        try:
+            claims = openbao.claims_of(grant)
+            openbao.check(claims, gateway_id=gateway_id, use=use, label=label)
+        except openbao.GrantError as e:
+            raise CredentialError(str(e)) from None
+        if once is None or not once(f"grant:{claims['iss']}:{claims['jti']}",
+                                    openbao.MAX_LIFE + 2 * openbao.LEEWAY):
+            raise CredentialError('This grant was already used.')
+    elif INLINE:
+        secret = block.get('secret')
+        _check_secret(kind, secret)
+        if username is None:
+            raise CredentialError('The credential has no usable username.')
+    else:
+        raise CredentialError('The credential block carries a grant.')
 
     recipe = block.get('recipe')
     if recipe is not None and (not isinstance(recipe, str) or not _RECIPE_REF.fullmatch(recipe)):
@@ -148,4 +255,5 @@ def parse(block, allowed=KINDS, context=None):
                 raise CredentialError(f'form.{key} is a field name.')
             clean[key] = name
     return Credential(kind, username, secret, recipe=recipe, recipe_document=document,
-                      form=clean, context=_context(context))
+                      form=clean, context=_context(context), grant=grant, grant_claims=claims,
+                      use=use)

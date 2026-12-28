@@ -72,6 +72,23 @@ owns `wg0`.
 | `SESSION_COOKIE` | `gwl_session` | gateway-link's cookie name toward the browser. |
 | `RECIPE_DIR` | none | Login recipes by ref (`vendor/name@1` → `vendor/name@1.json`). |
 
+## Credentials (OpenBao)
+
+| Variable | Default | |
+|---|---|---|
+| `OPENBAO_ADDR` | none | OpenBao's address. Unset: no grants are redeemed. |
+| `OPENBAO_ALLOW_HTTP` | off | Take a plain http `OPENBAO_ADDR`, which carries grants and secrets in the clear. |
+| `OPENBAO_CA_CERT` | system CAs | Its CA certificate file. |
+| `OPENBAO_JWT_MOUNT` / `OPENBAO_KV_MOUNT` | `jwt` / `creds` | |
+| `OPENBAO_GRANT_ROLE` / `OPENBAO_ROTATE_ROLE` | `grant` / `rotate` | The JWT roles for sign-in and rotation grants. |
+| `GRANT_AUDIENCE` | none | The `aud` a grant must carry. |
+| `GRANT_ISSUERS` | any | Comma-separated `iss` values taken (OpenBao's `bound_issuer` checks it too). |
+| `OPENBAO_CLEANER_ROLE` | none | Kubernetes auth role for the cleaner, signed in with the pod's service account. |
+| `OPENBAO_CLEANER_TOKEN_FILE` | none | Or a file holding a token with the `gwl-cleaner` policy. |
+| `OPENBAO_K8S_MOUNT` | `kubernetes` | |
+| `CREDENTIAL_INLINE_SECRETS` | `0` | `1`: a credential block may carry `secret` instead of `grant`. For deployments without OpenBao. |
+| `SESSION_SEALED_TTL_SECONDS` | `900` | The longest a basic or digest session, which holds the device's credential, lives. |
+
 ## SOCKS5
 
 | Variable | Default | |

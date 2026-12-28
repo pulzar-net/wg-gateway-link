@@ -1,7 +1,11 @@
 {
   "mgmtHost": "100.96.0.2",
   "sshHostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFh3cGxlLWhvc3Qta2V5LW5vdC1yZWFsLXRoaXM",
-  "credential": {"kind": "ssh-password", "username": "admin", "secret": "example-password"},
+  "credential": {
+    "kind": "ssh-password",
+    "username": "admin",
+    "grant": "eyJhbGciOiJSUzI1NiIsImtpZCI6InByb2R1Y3QtMSJ9.eyJleGFtcGxlIjp0cnVlfQ.c2lnbmF0dXJlLW5vdC1yZWFs"
+  },
   "command": "uptime",
   "timeout": 10
 }

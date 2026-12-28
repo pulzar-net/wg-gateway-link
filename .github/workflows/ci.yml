@@ -30,8 +30,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: for f in netguard.sh wireguard/*.sh; do sh -n "$f"; done
-      - run: shellcheck --shell=sh netguard.sh wireguard/*.sh scripts/*.sh
+      - run: for f in netguard.sh wireguard/*.sh charts/wg-gateway-link/files/openbao/*.sh; do sh -n "$f"; done
+      - run: shellcheck --shell=sh netguard.sh wireguard/*.sh scripts/*.sh charts/wg-gateway-link/files/openbao/*.sh
+
+  openbao:
+    # A real OpenBao, configured by openbao/apply.sh: the scoping proof, then
+    # grants redeemed through wg_gateway_link itself.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BAO_VERSION: 2.7.4
+      BAO_SHA256: 07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: openbao, pinned and checked
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors -o bao.tgz \
+            "https://github.com/openbao/openbao/releases/download/v${BAO_VERSION}/openbao_${BAO_VERSION}_linux_amd64.tar.gz"
+          echo "${BAO_SHA256}  bao.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bao" && tar -xzf bao.tgz -C "$RUNNER_TEMP/bao" bao
+          echo "$RUNNER_TEMP/bao" >> "$GITHUB_PATH"
+      - run: pip install -e '.[test]'
+      - name: one token, one path
+        run: python proofs/openbao_scope.py
+      - name: grants through wg_gateway_link
+        run: python tests/openbao_live.py
 
   chart:
     runs-on: ubuntu-latest
@@ -41,8 +67,8 @@ jobs:
       # fetched once into the cache: the chart's kinds only.
       SCHEMAS_REF: d1c4696e4196b30341bd6831f1eaead0585ce936
       SCHEMAS_KIND_FILES: >-
-        configmap-v1 deployment-apps-v1 networkpolicy-networking-v1
-        persistentvolumeclaim-v1 secret-v1 service-v1
+        configmap-v1 deployment-apps-v1 job-batch-v1 networkpolicy-networking-v1
+        persistentvolumeclaim-v1 secret-v1 service-v1 serviceaccount-v1
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v4
@@ -84,17 +110,21 @@ jobs:
               --set wireguard.generateKey=true > /dev/null 2>&1
           ! helm template gwl charts/wg-gateway-link -f charts/wg-gateway-link/ci/default-values.yaml \
               --set wireguard.persistence.enabled=false > /dev/null 2>&1
+          ! helm template gwl charts/wg-gateway-link -f charts/wg-gateway-link/ci/default-values.yaml \
+              --set openbao.addr=https://bao:8200 > /dev/null 2>&1
           echo refused as expected
 
   names:
-    # Names that must never appear in this tree are a repository variable, so
-    # the list itself is not committed.
+    # Names that must never appear in this tree are a repository secret, so
+    # the list is neither committed nor shown in logs. Pull requests from
+    # forks get no secrets; the check runs again on main.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: scripts/check-names.sh
         env:
-          DENYLIST: ${{ vars.DENYLIST }}
+          DENYLIST: ${{ secrets.DENYLIST }}
 
   image:
     runs-on: ubuntu-latest
@@ -115,7 +145,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: [test, shell, chart, names, image]
+    needs: [test, shell, openbao, chart, names, image]
     runs-on: ubuntu-latest
     permissions:
       contents: read

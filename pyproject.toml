@@ -34,6 +34,8 @@ dependencies = [
     "asyncio-socks-server==1.3.3",
     # Recipe patterns: linear time on what a device sends.
     "google-re2==1.1.20261208",
+    # OpenBao (openbao.py): grants, the cleaner.
+    "hvac==2.4.0",
 ]
 
 [project.optional-dependencies]

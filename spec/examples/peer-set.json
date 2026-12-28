@@ -1,8 +1,8 @@
 {
   "version": "2026-12-28T15:00:00Z#41",
   "peers": [
-    {"publicKey": "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=", "address": "100.96.0.2"},
-    {"publicKey": "TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=", "address": "100.96.128.5",
+    {"publicKey": "N2z+1W5/Hy3x8vh4twy2Pd7sbCjH+/GTfqu56uhoxeQ=", "address": "100.96.0.2"},
+    {"publicKey": "wmFLesbzsLEqmrL3R7qdT6DKmZZqthqUKMY1R+hFl3I=", "address": "100.96.128.5",
      "reach": ["100.96.0.2"]}
   ]
 }

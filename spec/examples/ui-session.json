@@ -5,10 +5,12 @@
   "model": "openwrt",
   "credential": {
     "kind": "form",
-    "username": "admin",
-    "secret": "example-password",
-    "recipe": "example/csrf-form@1"
+    "recipe": "example/csrf-form@1",
+    "grant": "eyJhbGciOiJSUzI1NiIsImtpZCI6InByb2R1Y3QtMSJ9.eyJleGFtcGxlIjp0cnVlfQ.c2lnbmF0dXJlLW5vdC1yZWFs"
   },
-  "audit": {"ticket": "T-1042", "technician": "tech-7"},
+  "audit": {
+    "ticket": "T-1042",
+    "technician": "tech-7"
+  },
   "idleSeconds": 120
 }

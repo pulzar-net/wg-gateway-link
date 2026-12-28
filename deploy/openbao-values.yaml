@@ -1,0 +1,82 @@
+# Values for openbao-helm (github.com/openbao/openbao-helm, chart 0.30.x,
+# OpenBao 2.7.4), as wg-gateway-link's grants expect it: Raft storage, the
+# static-key auto-unseal from a Kubernetes Secret, and the file audit device,
+# which OpenBao 2.7 takes from its configuration only.
+#
+#   kubectl -n openbao create secret generic openbao-unseal \
+#     --from-file=unseal.key=<(openssl rand 32)
+#   helm install openbao openbao/openbao -n openbao -f deploy/openbao-values.yaml
+#   bao operator init   # once; keep the recovery keys and root token offline
+#
+# Then wg-gateway-link's chart (openbao.configure) applies the rest: the KV
+# mount, JWT auth, policies, roles and the cleaner's kubernetes role.
+#
+# The static seal is only as safe as the Secret: whoever reads openbao-unseal
+# and a copy of the Raft data reads everything. Restrict the Secret (RBAC,
+# encryption at rest) accordingly, or use a KMS seal instead.
+server:
+  image:
+    tag: "2.7.4"
+  # Token review for the kubernetes auth method (the cleaner's sign-in).
+  authDelegator:
+    enabled: true
+  volumes:
+    - name: unseal
+      secret:
+        secretName: openbao-unseal
+        defaultMode: 0400
+  volumeMounts:
+    - name: unseal
+      mountPath: /openbao/unseal
+      readOnly: true
+  dataStorage:
+    enabled: true
+    size: 10Gi
+  auditStorage:
+    enabled: true
+    size: 10Gi
+  ha:
+    enabled: true
+    replicas: 3
+    raft:
+      enabled: true
+      setNodeId: true
+      config: |
+        ui = false
+
+        listener "tcp" {
+          address = "[::]:8200"
+          cluster_address = "[::]:8201"
+          # gateway-link refuses plain http (OPENBAO_ALLOW_HTTP): give this
+          # listener tls_cert_file and tls_key_file from a mounted Secret, and
+          # set tls_disable = 0, unless a mesh encrypts the pod network.
+          tls_disable = 1
+        }
+
+        storage "raft" {
+          path = "/openbao/data"
+          retry_join {
+            leader_api_addr = "http://openbao-0.openbao-internal:8200"
+          }
+          retry_join {
+            leader_api_addr = "http://openbao-1.openbao-internal:8200"
+          }
+          retry_join {
+            leader_api_addr = "http://openbao-2.openbao-internal:8200"
+          }
+        }
+
+        seal "static" {
+          current_key_id = "unseal-1"
+          current_key = "file:///openbao/unseal/unseal.key"
+        }
+
+        # Every grant redemption, with the person in the token's metadata;
+        # secret values are HMAC'd.
+        audit "file" "grants" {
+          options {
+            file_path = "/openbao/audit/audit.log"
+          }
+        }
+
+        service_registration "kubernetes" {}

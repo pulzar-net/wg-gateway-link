@@ -23,6 +23,7 @@ EXAMPLES = {
     'ui-session.json': 'sessions.yaml#/$defs/Open',
     'exec.json': 'commands.yaml#/$defs/Exec',
     'socks-grant.json': 'socks.yaml#/$defs/Open',
+    'credential-grant.json': 'credential.yaml#/$defs/CredentialGrant',
 }
 
 
