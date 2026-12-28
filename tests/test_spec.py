@@ -81,11 +81,26 @@ def app_routes():
     return out
 
 
+def empty_keys(value, path=''):
+    """Keys whose value is null: an unquoted comma in a flow mapping splits a
+    sentence into keys of its own."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if item is None:
+                yield f'{path}/{key}'
+            yield from empty_keys(item, f'{path}/{key}')
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from empty_keys(item, f'{path}/{i}')
+
+
 def main():
     print('spec')
     document = load(SPEC / 'openapi.yaml')
     validate(document, base_uri=(SPEC / 'openapi.yaml').as_uri())
     check('openapi.yaml is valid OpenAPI 3.1', document['openapi'].startswith('3.1'))
+    empty = [f'{p.name}{key}' for p in sorted(SPEC.rglob('*.yaml')) for key in empty_keys(load(p))]
+    check('no key is left empty', not empty, empty)
 
     for path in sorted((SPEC / 'schemas').glob('*.yaml')):
         Draft202012Validator.check_schema(load(path))

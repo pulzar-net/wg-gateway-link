@@ -45,7 +45,7 @@ $defs:
       password:
         type: string
         description: The SOCKS5 password. Shown once; works for this site's grant alone.
-      host: {type: string, description: SOCKS_ADVERTISE_HOST, when set.}
+      host: {type: string, description: 'SOCKS_ADVERTISE_HOST, when set.'}
       port: {$ref: common.yaml#/$defs/Port}
       expiresAt: {type: integer, description: Unix seconds.}
       maxConnections: {type: integer}
