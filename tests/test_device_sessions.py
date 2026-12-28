@@ -567,6 +567,7 @@ def test_a_product_session_ending_ends_its_device_sessions():
         gwlink.credentials.parse = real
     logouts = SEEN['logout']
     before = len(audit.sink)
+    assert client.post('/product-sessions/s-1/end', json={}).status_code == 400, 'issuer is optional'
     wrong = client.post('/product-sessions/s-1/end', json={'issuer': 'https://other.example'})
     assert wrong.json() == {'ended': 0, 'signedOut': 0}, 'another issuer ended them'
     ended = client.post('/product-sessions/s-1/end', json={'issuer': 'https://console.example'})
@@ -581,6 +582,25 @@ def test_a_product_session_ending_ends_its_device_sessions():
     assert kept.status_code == 200, 'another product session was ended'
     assert client.post('/product-sessions/s-1/end', json={'issuer': 'https://console.example'}
                        ).json()['ended'] == 0
+    # A sign-in under way when the product session ended is signed out again.
+    logouts = SEEN['logout']
+    try:
+        gwlink.credentials.parse = with_claims('s-1')
+        late = open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
+                             'recipeDocument': RECIPE})
+    finally:
+        gwlink.credentials.parse = real
+    assert late.status_code == 409, late.text
+    assert SEEN['logout'] == logouts + 1, 'the late session was not signed out'
+
+
+def test_the_memory_store_drops_ended_tags():
+    store = jar._Memory()
+    store.tag('a', 'x', -1)
+    store.tag('b', 'y', 60)
+    assert 'a' not in store._tags and store.tagged('b') == ['y']
+    store.mark('m', 60)
+    assert store.marked('m') and not store.marked('n')
 
 
 if __name__ == '__main__':

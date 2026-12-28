@@ -50,6 +50,7 @@ $defs:
 
   ProductSessionEnd:
     type: object
+    required: [issuer]
     properties:
       issuer: {type: string, maxLength: 512, description: "The grants' `iss`: a sid is the issuer's own."}
     additionalProperties: false

@@ -65,8 +65,10 @@ When the person's session at the product ends, the product calls
 `POST /product-sessions/{sid}/end` with `{"issuer": "<the grants' iss>"}`:
 every device web UI session opened with a grant carrying that `sid` ends as
 a DELETE of it would, signing out of the device, with `session.close` reason
-`ended`. The jar finds them by a keyed digest of issuer and sid, never by a
-session id. Terminals are not cut: each holds its credential only for its
+`ended`. `issuer` is required: every grant carries `iss`, and a sid is the
+issuer's own. The jar finds the sessions by a keyed digest of issuer and sid,
+never by a session id. For a grant's life plus a sign-in after the end, a
+sign-in with that sid that finishes is signed out again and answered 409. Terminals are not cut: each holds its credential only for its
 own sign-in, and ends with its socket.
 
 Records are sealed (AES-256-GCM, the key from `SESSION_SEAL_KEY`) and stored
