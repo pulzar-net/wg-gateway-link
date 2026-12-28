@@ -73,6 +73,8 @@ spec:
               value: {{ .Values.openbao.rotateRole | quote }}
             - name: TOKEN_TTL
               value: {{ $c.tokenTtl | quote }}
+            - name: ROTATE_TOKEN_TTL
+              value: {{ $c.rotateTokenTtl | quote }}
             {{- if include "gwl.k8sCleaner" . }}
             - name: K8S_AUTH
               value: "1"

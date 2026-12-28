@@ -86,6 +86,20 @@ def run(addr, key, work):
                           timeout=5)
         assert r.status_code == 200, r.text
 
+    def role(name):
+        r = requests.get(f'{addr}/v1/auth/jwt/role/{name}', headers=root, timeout=5)
+        assert r.status_code == 200, r.text
+        return r.json()['data']
+
+    grant_role, rotate_role = role('grant'), role('rotate')
+    check('a sign-in token lives 60 s, a rotation\'s 300 s (three sign-ins and a rollback)',
+          grant_role['token_ttl'] == 60 and rotate_role['token_ttl'] == 300
+          and rotate_role['token_explicit_max_ttl'] == 300, (grant_role['token_ttl'],
+                                                            rotate_role['token_ttl']))
+    check('the roles\' leeways are 5 s', all(r[k] == 5 for r in (grant_role, rotate_role)
+                                             for k in ('expiration_leeway', 'not_before_leeway',
+                                                       'clock_skew_leeway')))
+
     put('dealer-17/hub-admin', {'kind': 'form', 'secret': 'hub-pass', 'username': 'admin'})
     put('dealer-17/other', {'kind': 'form', 'secret': 'other-pass', 'username': 'admin'})
     put('dealer-18/hub-admin', {'kind': 'form', 'secret': 'theirs', 'username': 'admin'})
@@ -137,8 +151,8 @@ def run(addr, key, work):
         rotation.write({**rotation.stored, 'secret': 'stale'}, cas=rotation.version)
         check('...refusing a stale check-and-set', False)
     except Exception as e:  # noqa: BLE001
-        check('...refusing a stale check-and-set', type(e).__name__ in ('InvalidRequest',
-                                                                        'Forbidden'), e)
+        check('...refusing a stale check-and-set as StaleVersion',
+              isinstance(e, openbao.StaleVersion), repr(e))
     rotation.done()
     made = credentials.parse({'kind': 'form', 'grant': grant()},
                              allowed=credentials.HTTP_KINDS, gateway_id='g1')

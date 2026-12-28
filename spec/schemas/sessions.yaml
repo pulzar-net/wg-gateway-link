@@ -61,3 +61,25 @@ $defs:
     properties:
       ended: {type: integer, minimum: 0, description: The device sessions ended.}
       signedOut: {type: integer, minimum: 0, description: 'Of those, the ones whose device logout ran and was answered.'}
+
+  Rotate:
+    allOf:
+      - $ref: target.yaml#/$defs/Target
+      - type: object
+        required: [credential]
+        properties:
+          credential:
+            allOf:
+              - $ref: credential.yaml#/$defs/Credential
+              - properties:
+                  kind: {const: form}
+          audit: {$ref: credential.yaml#/$defs/Audit}
+
+  Rotated:
+    type: object
+    required: [rotated, result, version, detail]
+    properties:
+      rotated: {type: boolean}
+      result: {type: string, enum: [ok, refused, error]}
+      version: {type: integer, description: "The KV version that holds the device's password now (for error, the new one)."}
+      detail: {type: string}

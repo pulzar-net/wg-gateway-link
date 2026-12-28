@@ -47,7 +47,7 @@ from starlette.responses import HTMLResponse, Response, StreamingResponse
 
 from . import audit, credentials, device_http, ephemeral, error_page, http_api, logs, models
 from . import jar as jars
-from . import openbao, plugins, recipes, reach, socks, tunnel_speed
+from . import openbao, plugins, recipes, reach, rotation, socks, tunnel_speed
 from . import ssh_frames as frames
 from .auth import authorized, caller
 from .credentials import CredentialError
@@ -1025,6 +1025,64 @@ def _device_ended(session_id, who):
                    person=record.get('person'), tenant=record.get('tenant'),
                    session=audit.session_tag(session_id), reason='expired', signedOut=False,
                    context=record.get('context') or None)
+
+
+class RotateIn(GatewayTarget):
+    credential: Any = None
+    audit: Any = None
+
+
+@guarded.post('/gateways/{gateway_id}/credentials/rotate')
+async def rotate_credential(gateway_id: str, body: RotateIn, request: Request):
+    """Set a new password on the device's web UI and store it in OpenBao
+    (rotation.py): the credential block carries a rotation grant, and the
+    device's recipe its rotate steps. The new password is never answered."""
+    raw = body.model_dump()
+    try:
+        target = _target(raw)
+    except UnreachableHost as e:
+        return _failure(request, 'unavailable', str(e), 409)
+    port = _ui_port(target)
+    if not port:
+        return _failure(request, 'unavailable', 'Gateway has no web UI', 404)
+    credential = credentials.parse(raw.get('credential'), allowed=('form',),
+                                   context=raw.get('audit'), gateway_id=gateway_id, use='rotate')
+    if credential is None:
+        return JSON({'error': 'A credential is required.'}, status_code=400)
+    where = _jar_target(target, port)
+    who = getattr(request.state, 'caller', None)
+    audit.binder(credential, purpose='rotate', gateway_id=gateway_id, caller=who,
+                 target=f"{where['host']}:{where['port']}")
+
+    def connect():
+        return recipes.Device(_base_url(where), where['verify'])
+
+    def started(old_version, new_version):
+        # Before the device is touched: if this process dies, this names the
+        # version that holds the password the device still has.
+        audit.emit('credential.rotate.start', gatewayId=gateway_id, caller=who,
+                   oldVersion=old_version, newVersion=new_version,
+                   **credential.audit_fields(), context=credential.context or None)
+
+    try:
+        done = await run_in_threadpool(rotation.rotate, credential, connect, where['scheme'],
+                                       where['port'], started)
+    except (rotation.RotationError, recipes.RecipeError, CredentialError) as e:
+        credential.report('error', detail=str(e))
+        return JSON({'error': str(e)}, status_code=422)
+    except device_http.NoConsoleCA as e:
+        credential.report('error', detail='no console CA')
+        return _failure(request, 'unavailable', str(e), 409)
+    except requests.RequestException as e:
+        credential.report('error', detail=type(e).__name__)
+        return _failure(request, 'offline' if _never_connected(e) else 'dropped')
+    credential.report(done['result'], detail=done['detail'])
+    audit.emit('credential.rotate', gatewayId=gateway_id, caller=who, result=done['result'],
+               version=done['version'], detail=done['detail'], **credential.audit_fields(),
+               context=credential.context or None)
+    status = {'ok': 200, 'refused': 409}.get(done['result'], 502)
+    return JSON({'rotated': done['result'] == 'ok', 'result': done['result'],
+                 'version': done['version'], 'detail': done['detail']}, status_code=status)
 
 
 def _product_session(issuer, sid):

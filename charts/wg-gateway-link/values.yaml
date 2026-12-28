@@ -152,6 +152,8 @@ openbao:
     grantIssuer: ""              # the product's `iss`
     grantJwksUrl: ""             # the product's JWKS
     tokenTtl: 60
+    # A rotation's token lives through three sign-ins and a rollback.
+    rotateTokenTtl: 300
 
 # The CA that signs devices' console certificates (PEM), for name pinning.
 consoleCa:

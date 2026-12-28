@@ -329,6 +329,45 @@ paths:
         '422': {$ref: '#/components/responses/BadRecipe'}
         '502': {$ref: '#/components/responses/NoAnswer'}
 
+  /gateways/{gatewayId}/credentials/rotate:
+    parameters: [{$ref: '#/components/parameters/GatewayId'}]
+    post:
+      tags: [Web UI]
+      operationId: rotateCredential
+      summary: Set a new password on the device's web UI and store it in OpenBao
+      description: >
+        The credential block carries a rotation grant (use rotate) and the
+        device's recipe its rotate steps. The next version is stored with
+        check-and-set first, then set on the device while signed in with the
+        old password, then proved by a fresh sign-in with the new one; a
+        device that refuses keeps the old password, and so does OpenBao. The
+        new password is never answered (docs/openbao.md).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/sessions.yaml#/$defs/Rotate}
+      responses:
+        '200':
+          description: Rotated and proved.
+          content:
+            application/json:
+              schema: {$ref: schemas/sessions.yaml#/$defs/Rotated}
+        '400': {$ref: '#/components/responses/Malformed'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NoUi'}
+        '409':
+          description: Not rotated; the device and OpenBao keep the old password (result refused), or the gateway is unreachable.
+          content:
+            application/json:
+              schema: {$ref: schemas/sessions.yaml#/$defs/Rotated}
+        '422': {$ref: '#/components/responses/BadRecipe'}
+        '502':
+          description: Neither password signs in now, or writing the old one back failed (result error); the detail says which versions hold what.
+          content:
+            application/json:
+              schema: {$ref: schemas/sessions.yaml#/$defs/Rotated}
+
   /gateways/{gatewayId}/ui-sessions/{sessionId}:
     parameters:
       - {$ref: '#/components/parameters/GatewayId'}
