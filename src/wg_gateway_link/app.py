@@ -24,6 +24,7 @@ import base64
 import binascii
 import contextlib
 import ipaddress
+import itertools
 import json
 import logging
 import os
@@ -919,7 +920,8 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
                  target=f"{where['host']}:{where['port']}")
     try:
         device = recipes.Device(_base_url(where), where['verify'])
-        signed = await run_in_threadpool(recipes.sign_in, credential, device)
+        signed = await run_in_threadpool(recipes.sign_in, credential, device, where['scheme'],
+                                         where['port'])
     except recipes.LoginRefused as e:
         credential.report('refused', detail=str(e))
         return _failure(request, 'login_refused', status=403)
@@ -938,11 +940,10 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
 
     grant = credential.grant_claims
     record = {'gatewayId': gateway_id, 'caller': who, 'target': where, 'kind': credential.kind,
-              'cookies': signed.cookies, 'auth': signed.auth, 'inject': signed.inject,
-              'logout': signed.logout, 'var': signed.var, 'context': credential.context,
+              'cookies': signed.cookies, 'auth': signed.auth, 'headers': signed.headers,
+              'logout': signed.logout, 'var': signed.var, 'expired': signed.expired,
+              'context': credential.context,
               'person': grant.get('sub'), 'tenant': grant.get('tenant'), 'sid': grant.get('sid')}
-    if signed.idle and not idle:
-        idle = signed.idle
     # Basic and digest keep the device's credential sealed in the record, as
     # the device wants it on every request: such a session is kept short.
     sealed = credential.kind in ('basic', 'digest')
@@ -993,6 +994,29 @@ async def close_ui_session(gateway_id: str, session_id: str, request: Request):
     signed_out = await run_in_threadpool(
         _sign_out, record, 'closed', getattr(request.state, 'caller', None), session_id)
     return {'closed': True, 'signedOut': signed_out}
+
+
+# Streams that never end: peeking one would wait for its first megabyte.
+_ENDLESS = ('text/event-stream', 'multipart/x-mixed-replace', 'application/x-ndjson',
+            'application/stream+json')
+
+
+def _textual(content_type):
+    kind = (content_type or '').split(';')[0].strip().lower()
+    if kind in _ENDLESS:
+        return False
+    return kind.startswith('text/') or kind.endswith(('/json', '+json', '/xml', '+xml'))
+
+
+def _device_ended(session_id, who):
+    """The device's answer says its session is gone (the recipe's
+    `expired`): the grant was for one sign-in, so the session ends here too."""
+    record = _jar.delete(session_id)
+    if record is not None:
+        audit.emit('session.close', gatewayId=record.get('gatewayId'), caller=who,
+                   person=record.get('person'), tenant=record.get('tenant'),
+                   session=audit.session_tag(session_id), reason='expired', signedOut=False,
+                   context=record.get('context') or None)
 
 
 def _take_cookies(session_id, set_cookies, path):
@@ -1097,6 +1121,18 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
                         f"The connection to {target['mgmt_host']}:{port} broke before the "
                         "device answered; its link dropped during the request. Try again.")
 
+    peeked = None
+    if record is not None and record.get('expired'):
+        rule = record['expired']
+        text = None
+        if rule.get('body') and _textual(upstream.headers.get('Content-Type')):
+            peeked, text = await run_in_threadpool(
+                recipes.peek_body, upstream.raw, upstream.headers.get('Content-Encoding'))
+        if recipes.expired(record, upstream.status_code, upstream.headers.get('Location'), text):
+            upstream.close()
+            await run_in_threadpool(_device_ended, session_id, getattr(request.state, 'caller', None))
+            return _failure(request, 'expired', 'The device ended this session. Open the device '
+                                                'again.', 410)
     headers = [
         (k, v) for k, v in upstream.raw.headers.items() if k.lower() not in _RESPONSE_DROP
     ]
@@ -1118,13 +1154,16 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
     if (cached_as and upstream.status_code == 200
             and 'immutable' in (upstream.headers.get('Cache-Control') or '')):
         content = await run_in_threadpool(upstream.raw.read, decode_content=False)
+        content = (peeked or b'') + content
         # A cached asset is served to every caller on this model: never with
         # one device's cookies.
         headers = [(k, v) for k, v in headers if k.lower() != 'set-cookie']
         _assets.put(cached_as, headers, content)
         return _passed_on(200, headers, content=content)
-    return _passed_on(upstream.status_code, headers,
-                      stream=upstream.raw.stream(8192, decode_content=False))
+    stream = upstream.raw.stream(8192, decode_content=False)
+    if peeked:
+        stream = itertools.chain((peeked,), stream)
+    return _passed_on(upstream.status_code, headers, stream=stream)
 
 
 # ── sockets ──────────────────────────────────────────────────────────────────
@@ -1592,7 +1631,7 @@ def _lan_telnet_spec(message, gateway_id=None):
                                    context=body.get('audit'), gateway_id=gateway_id,
                                    label=named or None, lan=True)
     if credential is not None:
-        spec['login'] = AutoLogin(credential, recipes.telnet_prompts(credential))
+        spec['login'] = AutoLogin(credential, recipes.telnet_plan(credential, port))
     return spec
 
 

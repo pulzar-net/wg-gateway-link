@@ -30,8 +30,16 @@ consoleCa:
 models:
   openwrt: {label: OpenWrt, serviceName: uhttpd, uiPort: 80, statusCommand: "ubus call system board"}
 recipes:
-  - ref: example/csrf-form@1
-    document: {recipe: 1, kind: form, steps: [{method: GET, path: /login}]}
+  - ref: example/hub@1
+    document:
+      schema: 1
+      id: example-hub
+      version: 1.0.0
+      name: Example hub
+      vendor: Example
+      runs: site
+      login:
+        - {id: web, credentials: [username, password], form: {steps: [{method: GET, path: /login}]}}
 audit:
   webhookUrl: https://audit.example/hook
   webhookSecret: {name: audit, key: hmac}

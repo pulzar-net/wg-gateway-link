@@ -1,1 +1,41 @@
-{"recipe": 1, "kind": "telnet", "telnet": {"usernamePrompt": "Username:", "passwordPrompt": "Password:"}}
+{
+  "schema": 1,
+  "id": "example-telnet",
+  "version": "1.0.0",
+  "name": "Example switch (telnet console)",
+  "vendor": "Example",
+  "runs": "site",
+  "credentials": {
+    "type": "object",
+    "properties": {
+      "username": {
+        "type": "string"
+      },
+      "password": {
+        "type": "string",
+        "writeOnly": true
+      }
+    }
+  },
+  "login": [
+    {
+      "id": "console",
+      "match": {
+        "scheme": "telnet",
+        "port": 23
+      },
+      "credentials": [
+        "username",
+        "password"
+      ],
+      "telnet": {
+        "user": "{{credential.username}}",
+        "password": "{{credential.password}}",
+        "login_prompt": "Username:",
+        "password_prompt": "Password:",
+        "success": "switch>",
+        "failure": "Login invalid"
+      }
+    }
+  ]
+}

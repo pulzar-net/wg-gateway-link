@@ -162,8 +162,9 @@ consoleCa:
 # The models catalog (JSON); empty uses the bundled one.
 models: ""
 
-# Login recipes: each {ref, document}. ref is what a credential names, e.g.
-# acme/router@1.
+# Login recipes: each {ref, document}, the document a pulzr-package-sdk
+# integration manifest (docs/recipes.md). ref is what a credential names, e.g.
+# acme/hub@1.
 recipes: []
 
 audit:

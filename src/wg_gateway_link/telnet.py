@@ -22,6 +22,9 @@ import time
 from telnetlib3.sync import TelnetConnection
 from telnetlib3.telopt import NAWS
 
+from . import recipes
+from .credentials import CredentialError
+
 logger = logging.getLogger(__name__)
 
 _CONNECT_TIMEOUT = 10
@@ -68,16 +71,23 @@ def _resize(conn, cols, rows):
 
 # How long the sign-in watches for prompts before leaving the rest to the person.
 _LOGIN_SECONDS = 30
+# How long to watch for a recipe's success or failure text.
+_AFTER_PASSWORD_SECONDS = 15
 
 
 class AutoLogin:
-    """Answers a telnet client's username and password prompts once each."""
+    """Answers a telnet client's user and password prompts once each, as
+    a recipe's TelnetPlan says (recipes.py): prompts are literal text at the
+    end of what the device sent, never a pattern. With `success` or
+    `failure`, what comes after the password decides how the use is
+    audited; the credential is dropped as soon as the password is typed."""
 
-    def __init__(self, credential, prompts):
+    def __init__(self, credential, plan):
         self.credential = credential
-        self.user_prompt, self.password_prompt = prompts
+        self.plan = plan
         self.tail = ''
-        self.sent_user = not credential.username
+        self.sent_user = not plan.asks_user
+        self.sent_password = False
         self.done = False
         self.deadline = time.monotonic() + _LOGIN_SECONDS
 
@@ -85,24 +95,42 @@ class AutoLogin:
         """What to type next, given what the client just printed, or None."""
         if self.done:
             return None
+        self.tail = (self.tail + text)[-512:]
+        if self.sent_password:
+            if self.plan.failure and recipes.holds(self.tail, self.plan.failure):
+                self.finish('refused', 'the device refused the sign-in')
+            elif self.plan.success and recipes.holds(self.tail, self.plan.success):
+                self.finish('ok', 'signed in')
+            elif time.monotonic() > self.deadline:
+                self.finish('error' if self.plan.success else 'ok', 'no answer after the password')
+            return None
         if time.monotonic() > self.deadline:
             self.finish('error', 'no password prompt')
             return None
-        self.tail = (self.tail + text)[-512:]
-        line = self.tail.rstrip(' ').rsplit('\n', 1)[-1]
-        if not self.sent_user and self.user_prompt.search(line + ' '):
-            self.sent_user = True
-            self.tail = ''
-            return self.credential.username + '\r'
-        if self.password_prompt.search(line + ' '):
-            secret = self.credential.secret
-            self.finish('ok', 'password sent')
-            return secret + '\r'
+        try:
+            if not self.sent_user and recipes.ends_with_prompt(self.tail, self.plan.login_prompts):
+                self.sent_user = True
+                self.tail = ''
+                return self.plan.user() + '\r'
+            if recipes.ends_with_prompt(self.tail, self.plan.password_prompts):
+                password = self.plan.password()
+                self.sent_password = True
+                self.tail = ''
+                self.credential.drop()
+                if not (self.plan.success or self.plan.failure):
+                    self.finish('ok', 'password sent')
+                else:
+                    self.deadline = time.monotonic() + _AFTER_PASSWORD_SECONDS
+                return password + '\r'
+        except (recipes.RecipeError, CredentialError) as e:
+            self.finish('error', str(e))
         return None
 
     def finish(self, result, detail):
         if not self.done:
             self.done = True
+            if result == 'error' and self.sent_password:
+                detail = 'closed before the device answered the password'
             self.credential.report(result, detail=detail)
             self.credential.drop()
 

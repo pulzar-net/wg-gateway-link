@@ -1,15 +1,65 @@
 {
-  "recipe": 1,
-  "kind": "form",
-  "steps": [
-    {
-      "method": "POST",
-      "path": "/api/session",
-      "json": {"user": "{{credential.username}}", "password": "{{credential.secret}}"},
-      "extract": {"token": {"from": "json", "pointer": "/token"}},
-      "expect": {"status": [200]}
+  "schema": 1,
+  "id": "example-json-token",
+  "version": "1.0.0",
+  "name": "Example hub (JSON token)",
+  "vendor": "Example",
+  "runs": "site",
+  "credentials": {
+    "type": "object",
+    "properties": {
+      "username": {
+        "type": "string"
+      },
+      "password": {
+        "type": "string",
+        "writeOnly": true
+      }
     }
-  ],
-  "inject": {"headers": {"Authorization": "Bearer {{var.token}}"}},
-  "logout": {"method": "DELETE", "path": "/api/session", "headers": {"Authorization": "Bearer {{var.token}}"}}
+  },
+  "login": [
+    {
+      "id": "api",
+      "credentials": [
+        "username",
+        "password"
+      ],
+      "form": {
+        "steps": [
+          {
+            "method": "POST",
+            "path": "/api/session",
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": "{\"user\": \"{{credential.username}}\", \"hash\": \"{{sha256hex:credential.password}}\"}",
+            "capture": {
+              "token": {
+                "from": "json",
+                "pointer": "/token"
+              }
+            },
+            "expect": {
+              "status": [
+                200
+              ]
+            }
+          }
+        ],
+        "session": {
+          "cookies": false,
+          "headers": {
+            "authorization": "Bearer {{var.token}}"
+          }
+        }
+      },
+      "logout": {
+        "method": "DELETE",
+        "path": "/api/session",
+        "headers": {
+          "authorization": "Bearer {{var.token}}"
+        }
+      }
+    }
+  ]
 }
