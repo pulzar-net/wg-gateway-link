@@ -59,4 +59,4 @@ $defs:
     required: [ended, signedOut]
     properties:
       ended: {type: integer, minimum: 0, description: The device sessions ended.}
-      signedOut: {type: integer, minimum: 0, description: Of those, the ones whose device logout ran and was answered.}
+      signedOut: {type: integer, minimum: 0, description: 'Of those, the ones whose device logout ran and was answered.'}
