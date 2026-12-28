@@ -202,6 +202,9 @@ def check_validation():
                   {'username', 'password'})
     refused_recipe({**RECIPE, 'logout': {'method': 'POST', 'path': '/logout', 'headers': {'x': '{{var.nope}}'}}},
                    'logout: a header uses var nope, which no form step captures')
+    wasm = {'id': 'mod', 'credentials': ['username', 'password'], 'wasm': {},
+            'logout': {'method': 'POST', 'path': '/{{var.sid}}'}}
+    refused_recipe(wasm, 'logout: path uses var sid, which no form step captures')
     refused_recipe({**RECIPE, 'credentials': ['username', 'password', 'new_password']},
                    "new_password is the platform's to make", declared=None)
     try:

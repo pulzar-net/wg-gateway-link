@@ -461,8 +461,9 @@ def check(r, declared=None):
     if logout is not None:
         _only(logout, ('method', 'path', 'headers', 'body'), 'logout')
         _request(logout, 'logout', none)
-        if 'form' in r:
-            _uses_known(logout, 'logout', _captured(r['form']['steps']), 'no form step captures')
+        # A wasm sign-in captures nothing, so its logout may use no var.
+        steps = r['form']['steps'] if 'form' in r else []
+        _uses_known(logout, 'logout', _captured(steps), 'no form step captures')
     return r
 
 
