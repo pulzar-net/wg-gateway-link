@@ -61,6 +61,16 @@ whose answer the recipe's `expired` rule matches (a 401 by default): the
 device ended its session, and since the grant was for one sign-in, this one
 ends too (`session.close` with reason `expired`).
 
+When the person's session at the product ends, the product calls
+`POST /product-sessions/{sid}/end` with `{"issuer": "<the grants' iss>"}`:
+every device web UI session opened with a grant carrying that `sid` ends as
+a DELETE of it would, signing out of the device, with `session.close` reason
+`ended`. `issuer` is required: every grant carries `iss`, and a sid is the
+issuer's own. The jar finds the sessions by a keyed digest of issuer and sid,
+never by a session id. For a grant's life plus a sign-in after the end, a
+sign-in with that sid that finishes is signed out again and answered 409. Terminals are not cut: each holds its credential only for its
+own sign-in, and ends with its socket.
+
 Records are sealed (AES-256-GCM, the key from `SESSION_SEAL_KEY`) and stored
 under an HMAC of the session id, so the store never holds a usable id or a
 readable cookie.
@@ -93,6 +103,6 @@ Each is a JSON log line on the `wg_gateway_link.audit` logger, and a POST to
 ```
 
 `result` is `ok`, `refused` or `error`. `session.open` and `session.close`
-(with `reason`: `closed`, `idle` or `expired`, and `signedOut`) follow a UI session,
+(with `reason`: `closed`, `idle`, `expired` or `ended`, and `signedOut`) follow a UI session,
 naming the grant's `person` and `tenant`.
 `session` is a short hash of the id, never the id.

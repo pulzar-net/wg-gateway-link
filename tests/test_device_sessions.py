@@ -544,6 +544,65 @@ def test_module_answers_as_the_platform_refuses_them():
         assert recipes.check_answer(case['answer']) == case['refused'], case
 
 
+def test_a_product_session_ending_ends_its_device_sessions():
+    real = credentials.parse
+
+    def with_claims(sid):
+        def parse(*args, **kwargs):
+            made = real(*args, **kwargs)
+            if made is not None:
+                made.grant_claims = {'iss': 'https://console.example', 'sid': sid, 'sub': 'p-7',
+                                     'tenant': 't-1'}
+            return made
+        return parse
+
+    try:
+        gwlink.credentials.parse = with_claims('s-1')
+        ours = [open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
+                              'recipeDocument': RECIPE}).json()['sessionId'] for _ in range(2)]
+        gwlink.credentials.parse = with_claims('s-2')
+        theirs = open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
+                               'recipeDocument': RECIPE}).json()['sessionId']
+    finally:
+        gwlink.credentials.parse = real
+    logouts = SEEN['logout']
+    before = len(audit.sink)
+    assert client.post('/product-sessions/s-1/end', json={}).status_code == 400, 'issuer is optional'
+    wrong = client.post('/product-sessions/s-1/end', json={'issuer': 'https://other.example'})
+    assert wrong.json() == {'ended': 0, 'signedOut': 0}, 'another issuer ended them'
+    ended = client.post('/product-sessions/s-1/end', json={'issuer': 'https://console.example'})
+    assert ended.json() == {'ended': 2, 'signedOut': 2}, ended.text
+    assert SEEN['logout'] == logouts + 2
+    closes = [e for e in audit.sink[before:] if e['event'] == 'session.close']
+    assert [e['reason'] for e in closes] == ['ended', 'ended'] and closes[0]['person'] == 'p-7'
+    for session_id in ours:
+        gone = client.get('/gateways/g1/ui/api/status', headers={**HEADERS, 'X-Gateway-Session': session_id})
+        assert gone.status_code == 410
+    kept = client.get('/gateways/g1/ui/api/status', headers={**HEADERS, 'X-Gateway-Session': theirs})
+    assert kept.status_code == 200, 'another product session was ended'
+    assert client.post('/product-sessions/s-1/end', json={'issuer': 'https://console.example'}
+                       ).json()['ended'] == 0
+    # A sign-in under way when the product session ended is signed out again.
+    logouts = SEEN['logout']
+    try:
+        gwlink.credentials.parse = with_claims('s-1')
+        late = open_session({'kind': 'form', 'username': 'admin', 'secret': SECRET,
+                             'recipeDocument': RECIPE})
+    finally:
+        gwlink.credentials.parse = real
+    assert late.status_code == 409, late.text
+    assert SEEN['logout'] == logouts + 1, 'the late session was not signed out'
+
+
+def test_the_memory_store_drops_ended_tags():
+    store = jar._Memory()
+    store.tag('a', 'x', -1)
+    store.tag('b', 'y', 60)
+    assert 'a' not in store._tags and store.tagged('b') == ['y']
+    store.mark('m', 60)
+    assert store.marked('m') and not store.marked('n')
+
+
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):
