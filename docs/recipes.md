@@ -95,6 +95,26 @@ module reads of a device's answer has every such value replaced by
   when the session closes or idles out, with captured values, never a
   credential.
 
+## Rotation
+
+A form recipe may carry `rotate`, gateway-link's own until the format has
+one: steps in the form steps' shape, run on a session signed in with the
+current password, whose templates name the new one as
+`{{credential.new_password}}`. `password` says what gateway-link makes
+(`length` 12 to 64, default 24; `symbols`, default `false`).
+
+```json
+"rotate": {
+  "steps": [{"method": "POST", "path": "/admin/password",
+             "headers": {"content-type": "application/x-www-form-urlencoded"},
+             "body": "old={{urlenc:credential.password}}&new={{urlenc:credential.new_password}}",
+             "expect": {"status": [200], "not_body": "error"}}],
+  "password": {"length": 24}
+}
+```
+
+`POST /gateways/{id}/credentials/rotate` runs it (docs/openbao.md, Rotation).
+
 ## WebAssembly recipes
 
 `"wasm": {}` in an installed manifest: the package's `module` (its

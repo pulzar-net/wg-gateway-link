@@ -60,7 +60,7 @@ class Credential:
     """
 
     __slots__ = ('kind', '_username', '_secret', '_recipe', 'recipe_document', 'form', 'context',
-                 'report', '_grant', 'grant_claims', 'use')
+                 'report', '_grant', 'grant_claims', 'use', '_vault')
 
     def __init__(self, kind, username, secret, recipe=None, recipe_document=None, form=None,
                  context=None, grant=None, grant_claims=None, use=None):
@@ -77,32 +77,50 @@ class Credential:
         self._grant = grant
         self.grant_claims = grant_claims or {}
         self.use = use
+        # A rotation's redemption: the stored version, and the token that
+        # may write the next one (openbao.Redeemed).
+        self._vault = None
 
     def _redeem(self):
         grant, self._grant = self._grant, None
         try:
-            redeemed = openbao.redeem(grant, self.grant_claims)
+            redeemed = openbao.redeem(grant, self.grant_claims,
+                                      keep_for_writes=self.use == 'rotate')
         except openbao.GrantError as e:
             raise CredentialError(str(e)) from None
         except Exception as e:  # noqa: BLE001 -- OpenBao away or answering oddly
             raise CredentialError(f'The credential could not be fetched ({type(e).__name__}).') from None
-        stored = redeemed.stored if isinstance(redeemed.stored, dict) else {}
-        if stored.get('kind') != self.kind:
-            raise CredentialError(f"The stored credential is not a {self.kind} one.")
-        secret = stored.get('secret')
-        _check_secret(self.kind, secret)
-        if stored.get('username') is not None:
-            _check_username(self.kind, stored['username'])
-            self._username = stored['username']
-        if self._username is None:
-            raise CredentialError('The credential has no usable username.')
-        if self._recipe is None and self.recipe_document is None and stored.get('recipe'):
-            recipe = stored['recipe']
-            if isinstance(recipe, dict):
-                self.recipe_document = recipe
-            elif isinstance(recipe, str) and _RECIPE_REF.fullmatch(recipe):
-                self._recipe = recipe
+        try:
+            stored = redeemed.stored if isinstance(redeemed.stored, dict) else {}
+            if stored.get('kind') != self.kind:
+                raise CredentialError(f"The stored credential is not a {self.kind} one.")
+            secret = stored.get('secret')
+            _check_secret(self.kind, secret)
+            if stored.get('username') is not None:
+                _check_username(self.kind, stored['username'])
+                self._username = stored['username']
+            if self._username is None:
+                raise CredentialError('The credential has no usable username.')
+            if self._recipe is None and self.recipe_document is None and stored.get('recipe'):
+                recipe = stored['recipe']
+                if isinstance(recipe, dict):
+                    self.recipe_document = recipe
+                elif isinstance(recipe, str) and _RECIPE_REF.fullmatch(recipe):
+                    self._recipe = recipe
+        except CredentialError:
+            if self.use == 'rotate':
+                redeemed.done()
+            raise
         self._secret = secret
+        if self.use == 'rotate':
+            self._vault = redeemed
+
+    @property
+    def vault(self):
+        """For a rotation grant: the openbao.Redeemed that writes the next
+        version. None otherwise."""
+        self._ready()
+        return self._vault
 
     def _ready(self):
         if self._grant is not None:
@@ -136,6 +154,9 @@ class Credential:
         str; this drops the last reference this object holds."""
         self._secret = None
         self._grant = None
+        if self._vault is not None:
+            vault, self._vault = self._vault, None
+            vault.done()
 
     def __repr__(self):
         return f'Credential(kind={self.kind!r}, username={self._username!r}, secret=<hidden>)'

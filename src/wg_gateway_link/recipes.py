@@ -277,11 +277,43 @@ def _request(r, at, named):
         named(r['body'], f'{at}: body')
 
 
+def _check_steps(steps, where, named):
+    """Form steps (a form's, a rotation's), beyond their shape's type."""
+    for i, s in enumerate(steps):
+        at = f'{where} {i}'
+        _only(s, ('method', 'path', 'headers', 'body', 'capture', 'expect'), at)
+        _request(s, at, named)
+        capture = s.get('capture') or {}
+        if not isinstance(capture, dict):
+            raise RecipeError(f'{at}: capture is an object')
+        for name, c in capture.items():
+            if not _ident(name):
+                raise RecipeError(f"{at}: {name!r} is not a capture's name")
+            _only(c, ('from', 'after', 'before', 'pointer', 'name'), f'{at}: capture {name}')
+            frm = c.get('from')
+            ok = {'body': 'after' in c and 'before' in c, 'json': 'pointer' in c,
+                  'header': 'name' in c, 'cookie': 'name' in c,
+                  'location': ('after' in c) == ('before' in c)}.get(frm, False)
+            if not ok or not all(isinstance(v, str) and v for k, v in c.items()
+                                 if k in ('after', 'before', 'name')) or (
+                    'pointer' in c and not (isinstance(c['pointer'], str)
+                                            and (c['pointer'] == '' or c['pointer'].startswith('/')))):
+                raise RecipeError(f'{at}: capture {name}: body takes after and before, json a '
+                                  'pointer, header and cookie a name, location after and before '
+                                  'or neither')
+        expect = _only(s.get('expect') or {}, ('status', 'cookie', 'body', 'not_body'),
+                       f'{at}: expect')
+        _statuses(expect.get('status'), f'{at}: expect.status')
+        for key in ('cookie', 'body', 'not_body'):
+            if key in expect and not isinstance(expect[key], str):
+                raise RecipeError(f'{at}: expect.{key} is text')
+
+
 def check(r, declared=None):
     """One recipe, checked, or RecipeError. `declared` is the manifest's
     credential fields, when there is a manifest."""
     _only(r, ('id', 'title', 'match', 'credentials', 'form', 'wasm', 'telnet', 'check', 'expired',
-              'logout'), 'a recipe')
+              'logout', 'rotate'), 'a recipe')
     if not isinstance(r.get('id'), str) or not _RECIPE_ID.fullmatch(r['id']):
         raise RecipeError(f'{r.get("id")!r} is not a recipe id')
     if sum(k in r for k in ('form', 'wasm', 'telnet')) != 1:
@@ -319,8 +351,8 @@ def check(r, declared=None):
             p = telnet.get(what)
             if p is not None and (not isinstance(p, str) or not p.strip() or len(p) > MAX_PROMPT):
                 raise RecipeError(f'telnet: {what} is 1 to {MAX_PROMPT} characters')
-        if 'check' in r or 'expired' in r or 'logout' in r:
-            raise RecipeError("a telnet recipe has no check, expired or logout: those are HTTP's")
+        if 'check' in r or 'expired' in r or 'logout' in r or 'rotate' in r:
+            raise RecipeError("a telnet recipe has no check, expired, logout or rotate: those are HTTP's")
     if r.get('wasm') is not None and r['wasm'] != {}:
         raise RecipeError('wasm is {} for now')
     form = r.get('form')
@@ -329,34 +361,7 @@ def check(r, declared=None):
         steps = form.get('steps')
         if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
             raise RecipeError(f'a form has 1 to {MAX_STEPS} steps')
-        for i, s in enumerate(steps):
-            at = f'step {i}'
-            _only(s, ('method', 'path', 'headers', 'body', 'capture', 'expect'), at)
-            _request(s, at, named)
-            capture = s.get('capture') or {}
-            if not isinstance(capture, dict):
-                raise RecipeError(f'{at}: capture is an object')
-            for name, c in capture.items():
-                if not _ident(name):
-                    raise RecipeError(f"{at}: {name!r} is not a capture's name")
-                _only(c, ('from', 'after', 'before', 'pointer', 'name'), f'{at}: capture {name}')
-                frm = c.get('from')
-                ok = {'body': 'after' in c and 'before' in c, 'json': 'pointer' in c,
-                      'header': 'name' in c, 'cookie': 'name' in c,
-                      'location': ('after' in c) == ('before' in c)}.get(frm, False)
-                if not ok or not all(isinstance(v, str) and v for k, v in c.items()
-                                     if k in ('after', 'before', 'name')) or (
-                        'pointer' in c and not (isinstance(c['pointer'], str)
-                                                and (c['pointer'] == '' or c['pointer'].startswith('/')))):
-                    raise RecipeError(f'{at}: capture {name}: body takes after and before, json a '
-                                      'pointer, header and cookie a name, location after and before '
-                                      'or neither')
-            expect = _only(s.get('expect') or {}, ('status', 'cookie', 'body', 'not_body'),
-                           f'{at}: expect')
-            _statuses(expect.get('status'), f'{at}: expect.status')
-            for key in ('cookie', 'body', 'not_body'):
-                if key in expect and not isinstance(expect[key], str):
-                    raise RecipeError(f'{at}: expect.{key} is text')
+        _check_steps(steps, 'step', named)
         session = _only(form.get('session') or {}, ('cookies', 'headers'), 'session')
         if 'cookies' in session and not isinstance(session['cookies'], bool):
             raise RecipeError('session.cookies is true or false')
@@ -378,6 +383,30 @@ def check(r, declared=None):
         for key in ('location', 'body'):
             if key in expired and not isinstance(expired[key], str):
                 raise RecipeError(f'expired.{key} is text')
+    # gateway-link's own, until the format has one: steps run on a signed-in
+    # session that set the device's new password, which their templates name
+    # as {{credential.new_password}}; then a sign-in with it proves it.
+    rotate = r.get('rotate')
+    if rotate is not None:
+        if 'form' not in r:
+            raise RecipeError('Only a form recipe rotates.')
+        _only(rotate, ('steps', 'password'), 'rotate')
+        steps = rotate.get('steps')
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+            raise RecipeError(f'rotate has 1 to {MAX_STEPS} steps')
+
+        def named_or_new(t, what):
+            for c in credentials_in(t):
+                if c not in names and c != 'new_password':
+                    raise RecipeError(f'{what} uses credential {c}, which the recipe does not name')
+
+        _check_steps(steps, 'rotate step', named_or_new)
+        policy = _only(rotate.get('password') or {}, ('length', 'symbols'), 'rotate.password')
+        length = policy.get('length', 24)
+        if not isinstance(length, int) or isinstance(length, bool) or not 12 <= length <= 64:
+            raise RecipeError('rotate.password.length is 12 to 64')
+        if not isinstance(policy.get('symbols', False), bool):
+            raise RecipeError('rotate.password.symbols is true or false')
     # gateway-link's own, until the format has one: run on close, with what
     # the steps captured, never a credential.
     logout = r.get('logout')
@@ -643,10 +672,19 @@ def _send(device, method, path, headers, body):
 
 def _run_form(chosen, device, creds, secrets, plain=False):
     form = chosen.recipe['form']
-    var = {}
-    steps = form['steps']
+    var = _run_steps(form['steps'], device, creds, secrets, {}, 'step', plain)
+    session = form.get('session') or {}
+    headers = {k: render(v, creds, var, secrets) for k, v in (session.get('headers') or {}).items()}
+    cookies = list(device.cookies) if session.get('cookies', True) else []
+    return cookies, headers, var
+
+
+def _run_steps(steps, device, creds, secrets, var, where='step', plain=False):
+    """Form steps on the device, in order: what they captured, or
+    LoginRefused at the first that failed its expect."""
+    var = dict(var)
     for i, s in enumerate(steps):
-        at = f'step {i}'
+        at = f'{where} {i}'
         path = render(s['path'], creds, var, secrets)
         # A capture can make `/{{var.x}}` another origin, or echo a secret.
         if not is_path(path):
@@ -672,10 +710,7 @@ def _run_form(chosen, device, creds, secrets, plain=False):
             if got is None:
                 raise LoginRefused(f'{at}: nothing to capture as {name}')
             var[name] = got
-    session = form.get('session') or {}
-    headers = {k: render(v, creds, var, secrets) for k, v in (session.get('headers') or {}).items()}
-    cookies = list(device.cookies) if session.get('cookies', True) else []
-    return cookies, headers, var
+    return var
 
 
 class _Module:

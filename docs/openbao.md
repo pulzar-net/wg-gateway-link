@@ -73,7 +73,7 @@ minutes it also sweeps what a crash left.
    - the KV v2 mount;
    - JWT auth (the product's JWKS, `bound_issuer`);
    - the policies `gwl-grant-read`, `gwl-grant-rotate` and `gwl-cleaner`;
-   - the roles `grant` (web and shell, one read) and `rotate` (rotate, three uses);
+   - the roles `grant` (web and shell, one read) and `rotate` (rotate, three uses: read, write, rollback);
    - the cleaner's kubernetes role, bound to this release's service account.
 3. **wg-gateway-link:** `openbao.addr`, `openbao.grantAudience`,
    `openbao.grantIssuers`, and `networkPolicy.openbao` when OpenBao is in the
@@ -82,6 +82,28 @@ minutes it also sweeps what a crash left.
 The product writes each credential as a `StoredCredential` at
 `creds/<tenant>/<credential>`, with a policy of its own that gateway-link
 does not hold.
+
+## Rotation
+
+`POST /gateways/{id}/credentials/rotate` with a credential block carrying a
+grant whose `use` is `rotate` sets a new password on the device and stores
+it, or changes neither. The `rotate` role's token has three uses: the read,
+the write and a rollback. In order:
+
+1. The next version, a new password gateway-link makes, is written with
+   check-and-set on the version read: a concurrent rotation fails here,
+   before the device is touched.
+2. Signed in with the current password, the recipe's `rotate` steps set
+   the new one (docs/recipes.md).
+3. A fresh sign-in with the new password, and the recipe's `check`, prove
+   it. Both sign-ins are signed out.
+
+When the change fails and the current password still signs in, the old
+secret is written back as the version after (result `refused`). When neither
+signs in, both versions stay in the KV history and the result (`error`) names
+them, for a person to look at. The new password is never answered, logged or
+audited; `credential.rotate` names the person, the credential, the result and
+the version that holds the password now.
 
 ## Audit
 
