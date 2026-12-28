@@ -45,7 +45,9 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile: {type: RuntimeDefault}
       # A device is an untrusted peer one tunnel away; nothing here needs the
-      # cluster's API.
+      # cluster's API. The cleaner's OpenBao sign-in gets a token of its own,
+      # in the app container alone (cleaner-token below).
+      serviceAccountName: {{ include "gwl.fullname" . }}
       automountServiceAccountToken: false
       {{- with .Values.priorityClassName }}
       priorityClassName: {{ . }}
@@ -62,6 +64,18 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        {{- if include "gwl.k8sCleaner" . }}
+        - name: cleaner-token
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+        {{- end }}
+        {{- with .Values.openbao.caCert.name }}
+        - name: openbao-ca
+          secret:
+            secretName: {{ . }}
+            items: [{key: {{ $.Values.openbao.caCert.key }}, path: ca.crt}]
+        {{- end }}
         - name: ephemeral
           emptyDir: {medium: Memory, sizeLimit: 8Mi}
         {{- if include "gwl.hasSsh" . }}
@@ -245,6 +259,36 @@ spec:
             - name: GATEWAY_TUI_COMMAND
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.openbao.addr }}
+            - name: OPENBAO_ADDR
+              value: {{ . | quote }}
+            - name: OPENBAO_JWT_MOUNT
+              value: {{ $.Values.openbao.jwtMount | quote }}
+            - name: OPENBAO_KV_MOUNT
+              value: {{ $.Values.openbao.kvMount | quote }}
+            - name: OPENBAO_GRANT_ROLE
+              value: {{ $.Values.openbao.grantRole | quote }}
+            - name: OPENBAO_ROTATE_ROLE
+              value: {{ $.Values.openbao.rotateRole | quote }}
+            - name: GRANT_AUDIENCE
+              value: {{ required "openbao.grantAudience is required with openbao.addr" $.Values.openbao.grantAudience | quote }}
+            - name: GRANT_ISSUERS
+              value: {{ join "," $.Values.openbao.grantIssuers | quote }}
+            {{- if $.Values.openbao.allowHttp }}
+            - name: OPENBAO_ALLOW_HTTP
+              value: "1"
+            {{- end }}
+            {{- if $.Values.openbao.caCert.name }}
+            - name: OPENBAO_CA_CERT
+              value: /etc/openbao-ca/ca.crt
+            {{- end }}
+            {{- if include "gwl.k8sCleaner" $ }}
+            - name: OPENBAO_CLEANER_ROLE
+              value: {{ $.Values.openbao.cleaner.kubernetesRole | quote }}
+            - name: OPENBAO_K8S_MOUNT
+              value: {{ $.Values.openbao.cleaner.kubernetesMount | quote }}
+            {{- end }}
+            {{- end }}
             - name: SESSION_SEAL_KEY
               valueFrom:
                 secretKeyRef:
@@ -321,6 +365,16 @@ spec:
               mountPath: /tmp
             - name: ephemeral
               mountPath: /run/ephemeral
+            {{- if include "gwl.k8sCleaner" . }}
+            - name: cleaner-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- end }}
+            {{- if .Values.openbao.caCert.name }}
+            - name: openbao-ca
+              mountPath: /etc/openbao-ca
+              readOnly: true
+            {{- end }}
             {{- if include "gwl.hasSsh" . }}
             - name: ssh
               mountPath: /etc/gateway-ssh

@@ -19,6 +19,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ENV = {
     'GATEWAY_VPN_CIDRS': '100.96.0.0/16,10.0.0.0/8',
     'LOG_LEVEL': 'WARNING',
+    # The device-session tests send secrets inline; test_grants.py and
+    # openbao_live.py cover grants.
+    'CREDENTIAL_INLINE_SECRETS': '1',
     'PYTHONDONTWRITEBYTECODE': '1',
     'PYTHONUNBUFFERED': '1',
 }

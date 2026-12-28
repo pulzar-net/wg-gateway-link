@@ -122,6 +122,37 @@ socks:
   # NetworkPolicy `from` peers for the SOCKS5 port; empty uses networkPolicy.callers.
   callers: []
 
+# Device credentials from OpenBao, by grant (docs/openbao.md). Unset addr:
+# credential blocks carry no grants here.
+openbao:
+  addr: ""                       # https://openbao.openbao.svc:8200
+  # Plain http carries grants and secrets in the clear: refused unless set.
+  allowHttp: false
+  # A Secret key holding OpenBao's CA, when not a public one.
+  caCert: {name: "", key: ca.crt}
+  jwtMount: jwt
+  kvMount: creds
+  grantRole: grant
+  rotateRole: rotate
+  # Grants: the `aud` they carry (required with addr) and the issuers taken.
+  grantAudience: ""
+  grantIssuers: []
+  # The cleaner removes the identity record each grant login leaves. With
+  # kubernetesRole, it signs in with this release's service account.
+  cleaner:
+    kubernetesRole: gwl-cleaner
+    kubernetesMount: kubernetes
+  # A post-install/upgrade Job that applies files/openbao/apply.sh: KV mount,
+  # JWT auth, policies, roles, and the cleaner's kubernetes role.
+  configure:
+    enabled: false
+    image: openbao/openbao:2.7.4
+    # A Secret key holding a token allowed to configure OpenBao.
+    tokenSecret: {name: "", key: token}
+    grantIssuer: ""              # the product's `iss`
+    grantJwksUrl: ""             # the product's JWKS
+    tokenTtl: 60
+
 # The CA that signs devices' console certificates (PEM), for name pinning.
 consoleCa:
   existingSecret: ""
@@ -171,3 +202,8 @@ networkPolicy:
   nodeCidrs: []
   # Extra egress rules: an in-cluster Redis, an in-cluster OIDC issuer.
   extraEgress: []
+  # OpenBao, when in the cluster: NetworkPolicy `to` peers and its port.
+  openbao: []
+  #  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openbao}}
+  #    podSelector: {matchLabels: {app.kubernetes.io/name: openbao}}
+  openbaoPort: 8200

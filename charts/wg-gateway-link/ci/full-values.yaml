@@ -54,7 +54,19 @@ networkPolicy:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: console}}
       podSelector: {matchLabels: {app.kubernetes.io/name: console}}
   nodeBridge: 10.42.1.1/32
+  openbao:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openbao}}
   nodeCidrs: [192.0.2.10/32]
   extraEgress:
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]
       ports: [{protocol: TCP, port: 6379}]
+openbao:
+  addr: https://openbao.openbao.svc:8200
+  caCert: {name: openbao-ca, key: ca.crt}
+  grantAudience: wg-gateway-link
+  grantIssuers: ["https://product.example"]
+  configure:
+    enabled: true
+    tokenSecret: {name: openbao-admin, key: token}
+    grantIssuer: https://product.example
+    grantJwksUrl: https://product.example/.well-known/jwks.json

@@ -45,6 +45,8 @@ PREFIX = os.getenv('SESSION_STORE_PREFIX', 'gwl')
 GRACE = 120
 MIN_IDLE, MAX_IDLE, DEFAULT_IDLE = 30, 1800, int(os.getenv('SESSION_IDLE_SECONDS', '180'))
 MAX_TTL, DEFAULT_TTL = 12 * 3600, int(os.getenv('SESSION_TTL_SECONDS', '3600'))
+# A basic or digest session holds the device's credential itself: at most this.
+SEALED_TTL = int(os.getenv('SESSION_SEALED_TTL_SECONDS', '900'))
 COOKIE = os.getenv('SESSION_COOKIE', 'gwl_session')
 _ID_BYTES = 32
 # A record's cookies: a device that sets more is not one we keep up with.
@@ -104,6 +106,7 @@ class _Memory:
     def __init__(self):
         self._data = {}
         self._idle = {}
+        self._once = {}
         self._lock = threading.RLock()
 
     def get(self, key):
@@ -139,6 +142,16 @@ class _Memory:
     def lock(self, key):
         return self._lock
 
+    def once(self, key, ex):
+        with self._lock:
+            now = time.time()
+            for k in [k for k, t in self._once.items() if t < now]:
+                del self._once[k]
+            if key in self._once:
+                return False
+            self._once[key] = now + ex
+            return True
+
 
 class _Redis:
     def __init__(self, url):
@@ -170,6 +183,9 @@ class _Redis:
 
     def lock(self, key):
         return self._r.lock(f'{key}:lock', timeout=10, blocking_timeout=5)
+
+    def once(self, key, ex):
+        return bool(self._r.set(key, b'1', nx=True, ex=ex))
 
 
 class Jar:
@@ -203,6 +219,12 @@ class Jar:
             self._store.delete(name)
             return None
         return json.loads(plain)
+
+    def once(self, value, ttl):
+        """True the first time `value` is claimed within `ttl` seconds, here
+        or, with Redis, on any replica: the grants' replay guard."""
+        digest = hmac.new(self._name_key, value.encode(), hashlib.sha256).hexdigest()
+        return self._store.once(f'{PREFIX}:once:{digest}', int(ttl))
 
     # ── the record's life ──────────────────────────────────────────────────
 

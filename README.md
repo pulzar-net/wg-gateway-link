@@ -31,6 +31,9 @@ browser ──> your console ──(OIDC token, target, credential)──> gatew
 - **Shells**: SSH with short-lived certificates (`POST /ssh/keys`), a fleet
   key, pinned host keys; LAN SSH and telnet through a gateway's forwards; a
   raw TCP tunnel for `ssh -J`.
+- **Credentials from OpenBao**: a product-signed grant (a two-minute JWT)
+  redeems one stored device credential; the secret never passes through
+  the product. See [docs/openbao.md](docs/openbao.md).
 - **SOCKS5 per site** (`/gateways/{id}/socks`): plain TCP from a cloud
   service to devices on one home's LAN, through that home's box, when every
   home is 192.168.1.x. See [docs/socks.md](docs/socks.md).
