@@ -77,6 +77,7 @@ owns `wg0`.
 | Variable | Default | |
 |---|---|---|
 | `OPENBAO_ADDR` | none | OpenBao's address. Unset: no grants are redeemed. |
+| `OPENBAO_ALLOW_HTTP` | off | Take a plain http `OPENBAO_ADDR`, which carries grants and secrets in the clear. |
 | `OPENBAO_CA_CERT` | system CAs | Its CA certificate file. |
 | `OPENBAO_JWT_MOUNT` / `OPENBAO_KV_MOUNT` | `jwt` / `creds` | |
 | `OPENBAO_GRANT_ROLE` / `OPENBAO_ROTATE_ROLE` | `grant` / `rotate` | The JWT roles for sign-in and rotation grants. |
