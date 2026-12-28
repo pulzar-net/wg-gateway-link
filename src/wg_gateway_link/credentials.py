@@ -3,8 +3,9 @@
     {"kind": "basic" | "digest" | "form" | "ssh-password" | "ssh-key" | "telnet",
      "username": "admin",              # optional: the stored one, else this
      "grant": "<JWT>",                 # the product's grant: OpenBao holds the secret
-     "recipe": "vendor/model@1",       # optional: a login recipe by name
-     "recipeDocument": {...},          # optional: a declarative recipe inline
+     "recipe": "vendor/model@1",       # optional: an installed integration's recipes
+                                       #   (vendor/model@1#id names one)
+     "recipeDocument": {...},          # optional: one recipe inline (form, telnet)
      "form": {"path": "/login", "usernameField": "username",
               "passwordField": "password"}}   # optional: plain form login
 
@@ -36,7 +37,8 @@ SSH_KINDS = ('ssh-password', 'ssh-key')
 
 MAX_USERNAME = 256
 MAX_SECRET = 16 * 1024
-_RECIPE_REF = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?(@[0-9A-Za-z.+-]{1,32})?$')
+_RECIPE_REF = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?(@[0-9A-Za-z.+-]{1,32})?'
+                         r'(#[a-z_][a-z0-9_-]{0,63})?$')
 _FIELD = re.compile(r'^[A-Za-z0-9_.\[\]-]{1,64}$')
 _PATH = re.compile(r'^/[A-Za-z0-9._~!$&\'()*+,;=:@/%-]{0,511}$')
 INLINE = os.getenv('CREDENTIAL_INLINE_SECRETS', '0') == '1'
@@ -230,7 +232,7 @@ def parse(block, allowed=KINDS, context=None, *, gateway_id=None, label=None, us
 
     recipe = block.get('recipe')
     if recipe is not None and (not isinstance(recipe, str) or not _RECIPE_REF.fullmatch(recipe)):
-        raise CredentialError('A recipe is named like vendor/model@1.')
+        raise CredentialError('A recipe is named like vendor/model@1, or vendor/model@1#id.')
     document = block.get('recipeDocument')
     if document is not None and not isinstance(document, dict):
         raise CredentialError('recipeDocument is a recipe object.')

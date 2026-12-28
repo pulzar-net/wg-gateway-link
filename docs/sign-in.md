@@ -4,7 +4,7 @@ The caller sends a credential block with the request that needs it. The block
 carries a grant, not the secret: gateway-link redeems it at OpenBao for the
 one stored credential it names (docs/openbao.md), uses that once, drops it,
 and never logs or returns it. What it keeps is the
-device's answer: cookies, a token a recipe extracted.
+device's answer: cookies, a token a recipe captured.
 
 The exception is HTTP basic and digest: the device asks for them on every
 request, so the header (basic) or the username and password (digest) stay in
@@ -19,8 +19,8 @@ where the device offers a session cookie.
 {
   "kind": "form",
   "grant": "<the product's signed grant>",
-  "recipe": "acme/router@1",
-  "recipeDocument": { "recipe": 1, "…": "…" },
+  "recipe": "acme/hub@1",
+  "recipeDocument": { "id": "web", "form": { "…": "…" } },
   "form": { "path": "/login", "usernameField": "user", "passwordField": "pass" }
 }
 ```
@@ -32,7 +32,7 @@ where the device offers a session cookie.
 | `form` | `ui-sessions` | A recipe, or the plain form login. |
 | `ssh-key` | shells, status, restart, exec | A private key (Ed25519, ECDSA or RSA, OpenSSH or PEM). |
 | `ssh-password` | the same | Offered only after every key, and on keyboard-interactive. |
-| `telnet` | `lan-telnet` | Typed on the login and password prompts, once each. |
+| `telnet` | `lan-telnet` | Typed on the login and password prompts, once each (a telnet recipe may name them). |
 
 `kind` must be the stored credential's kind. `username` and `recipe`, when
 unset, are the stored credential's. Without OpenBao, and only with
@@ -56,7 +56,10 @@ copied into the audit events for that use.
    out the same way when they expire.
 
 A session is bound to its gateway and target: another gateway's id, host or
-port with it answers 403. An expired one answers 410.
+port with it answers 403. An expired one answers 410, and so does a request
+whose answer the recipe's `expired` rule matches (a 401 by default): the
+device ended its session, and since the grant was for one sign-in, this one
+ends too (`session.close` with reason `expired`).
 
 Records are sealed (AES-256-GCM, the key from `SESSION_SEAL_KEY`) and stored
 under an HMAC of the session id, so the store never holds a usable id or a
@@ -90,6 +93,6 @@ Each is a JSON log line on the `wg_gateway_link.audit` logger, and a POST to
 ```
 
 `result` is `ok`, `refused` or `error`. `session.open` and `session.close`
-(with `reason`: `closed` or `idle`, and `signedOut`) follow a UI session,
+(with `reason`: `closed`, `idle` or `expired`, and `signedOut`) follow a UI session,
 naming the grant's `person` and `tenant`.
 `session` is a short hash of the id, never the id.

@@ -70,7 +70,7 @@ owns `wg0`.
 | `SESSION_IDLE_SECONDS` | `180` | Idle timeout, 30 to 1800. Short: small devices have few session slots. |
 | `SESSION_TTL_SECONDS` | `3600` | Absolute lifetime, at most 12 hours. |
 | `SESSION_COOKIE` | `gwl_session` | gateway-link's cookie name toward the browser. |
-| `RECIPE_DIR` | none | Login recipes by ref (`vendor/name@1` → `vendor/name@1.json`). |
+| `RECIPE_DIR` | none | Integration manifests with login recipes, by ref (`vendor/name@1` → `vendor/name@1.json`; a wasm module beside it). |
 
 ## Credentials (OpenBao)
 

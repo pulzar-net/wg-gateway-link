@@ -1,24 +1,85 @@
 {
-  "recipe": 1,
-  "kind": "form",
-  "steps": [
-    {
-      "method": "GET",
-      "path": "/login",
-      "extract": {"csrf": {"from": "body", "regex": "name=\"csrf\" value=\"([A-Za-z0-9_-]{8,128})\""}}
-    },
-    {
-      "method": "POST",
-      "path": "/login",
-      "form": {
-        "username": "{{credential.username}}",
-        "password": "{{credential.secret}}",
-        "csrf": "{{var.csrf}}"
+  "schema": 1,
+  "id": "example-csrf-form",
+  "version": "1.0.0",
+  "name": "Example router (CSRF form)",
+  "vendor": "Example",
+  "runs": "site",
+  "credentials": {
+    "type": "object",
+    "properties": {
+      "username": {
+        "type": "string"
       },
-      "expect": {"status": [302, 303], "newCookie": true, "locationNot": "/login"}
+      "password": {
+        "type": "string",
+        "writeOnly": true
+      }
     }
-  ],
-  "inject": {"headers": {"X-CSRF-Token": "{{var.csrf}}"}},
-  "logout": {"method": "POST", "path": "/logout", "form": {"csrf": "{{var.csrf}}"}},
-  "idleSeconds": 120
+  },
+  "login": [
+    {
+      "id": "web",
+      "match": {
+        "scheme": "https"
+      },
+      "credentials": [
+        "username",
+        "password"
+      ],
+      "form": {
+        "steps": [
+          {
+            "method": "GET",
+            "path": "/login",
+            "capture": {
+              "csrf": {
+                "from": "body",
+                "after": "name=\"csrf\" value=\"",
+                "before": "\""
+              }
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/login",
+            "headers": {
+              "content-type": "application/x-www-form-urlencoded"
+            },
+            "body": "username={{urlenc:credential.username}}&password={{urlenc:credential.password}}&csrf={{urlenc:var.csrf}}",
+            "expect": {
+              "status": [
+                302,
+                303
+              ],
+              "cookie": "SID",
+              "not_body": "Invalid login"
+            }
+          }
+        ],
+        "session": {
+          "headers": {
+            "x-csrf-token": "{{var.csrf}}"
+          }
+        }
+      },
+      "check": {
+        "path": "/api/whoami"
+      },
+      "expired": {
+        "status": [
+          401
+        ],
+        "location": "/login"
+      },
+      "logout": {
+        "method": "POST",
+        "path": "/logout",
+        "headers": {
+          "content-type": "application/x-www-form-urlencoded"
+        },
+        "body": "csrf={{urlenc:var.csrf}}"
+      }
+    }
+  ]
 }

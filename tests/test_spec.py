@@ -118,10 +118,12 @@ def main():
     recipe = validator('credential.yaml#/$defs/Recipe')
     from wg_gateway_link import recipes
     for path in sorted(glob.glob(str(ROOT / 'examples' / 'recipes' / '*.json'))):
-        document_ = json.loads(Path(path).read_text())
-        errors = list(recipe.iter_errors(document_))
-        check(f'{os.path.basename(path)} is a Recipe', not errors, [e.message for e in errors])
-        recipes.check(document_)
+        manifest = json.loads(Path(path).read_text())
+        for r in manifest['login']:
+            errors = list(recipe.iter_errors(r))
+            check(f"{os.path.basename(path)}: {r['id']} is a Recipe", not errors,
+                  [e.message for e in errors])
+        recipes.check_manifest(manifest)
 
     served, described = app_routes(), spec_routes(document)
     check('every route is in the spec', served <= described, sorted(served - described))
