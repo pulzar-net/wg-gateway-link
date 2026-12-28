@@ -126,6 +126,8 @@ socks:
 # credential blocks carry no grants here.
 openbao:
   addr: ""                       # https://openbao.openbao.svc:8200
+  # Plain http carries grants and secrets in the clear: refused unless set.
+  allowHttp: false
   # A Secret key holding OpenBao's CA, when not a public one.
   caCert: {name: "", key: ca.crt}
   jwtMount: jwt

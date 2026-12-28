@@ -47,7 +47,9 @@ server:
         listener "tcp" {
           address = "[::]:8200"
           cluster_address = "[::]:8201"
-          # Terminate TLS here in production (tls_cert_file, tls_key_file).
+          # gateway-link refuses plain http (OPENBAO_ALLOW_HTTP): give this
+          # listener tls_cert_file and tls_key_file from a mounted Secret, and
+          # set tls_disable = 0, unless a mesh encrypts the pod network.
           tls_disable = 1
         }
 

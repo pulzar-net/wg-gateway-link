@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -253,6 +254,12 @@ def test_plain_form_basic_and_digest():
                       headers={**HEADERS, 'X-Gateway-Session': basic.json()['sessionId'],
                                'X-Gateway-Authorization': 'Basic bm9wZTpub3Bl'})
     assert page.status_code == 200, 'the jar\'s Authorization did not replace the browser\'s'
+    longest = open_session({'kind': 'basic', 'username': 'admin', 'secret': SECRET},
+                           idleSeconds=1800, ttlSeconds=43200)
+    assert longest.status_code == 200, longest.text
+    left = longest.json()['expiresAt'] - time.time()
+    assert longest.json()['idleSeconds'] <= 900 and left <= 901, ('a sealed basic session '
+                                                                 'outlives 15 minutes', longest.json())
     assert open_session({'kind': 'basic', 'username': 'admin', 'secret': 'nope'}).status_code == 403
     assert open_session({'kind': 'basic', 'username': 'admin', 'secret': SECRET,
                          'recipeDocument': RECIPE}).status_code == 422, 'basic took a recipe'

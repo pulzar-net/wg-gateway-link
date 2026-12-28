@@ -107,6 +107,19 @@ def check_lan_device():
     refused('a LAN grant for another label',
             lambda: {'kind': 'ssh-password', 'grant': grant(device='g1/plc-2', use='shell')},
             why='another device', allowed=credentials.SSH_KINDS, label='plc-1')
+    refused("the gateway's own grant on a labelled call",
+            lambda: {'kind': 'ssh-password', 'grant': grant(device='g1', use='shell')},
+            why='another device', allowed=credentials.SSH_KINDS, label='plc-1')
+    refused("a LAN device's grant on an unlabelled call",
+            lambda: {'kind': 'ssh-password', 'grant': grant(device='g1/plc-1', use='shell')},
+            why='another device', allowed=credentials.SSH_KINDS)
+    refused("a LAN device's grant on a web call to the gateway",
+            lambda: block(grant(device='g1/nvr')), why='another device')
+    refused('a grant through a forward with no label',
+            lambda: {'kind': 'ssh-password', 'grant': grant(device='g1', use='shell')},
+            why="device's label", allowed=credentials.SSH_KINDS, lan=True)
+    refused('a jti with a trailing newline', lambda: block(grant(jti='a' * 20 + '\n')))
+    refused('a tenant with a trailing newline', lambda: block(grant(tenant='dealer-17\n')))
     print('  ok    a LAN device grant names its label')
 
 
