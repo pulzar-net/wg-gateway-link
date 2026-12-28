@@ -19,7 +19,8 @@ def free_port():
 
 PORT = free_port()
 os.environ.update({'GATEWAY_LINK_PLUGINS': 'wg_gateway_link.contrib.source_proof',
-                   'SOURCE_PROOF_PORT': str(PORT), 'SOURCE_PROOF_INTERFACE': 'lo'})
+                   'SOURCE_PROOF_PORT': str(PORT), 'SOURCE_PROOF_INTERFACE': 'lo',
+                   'OIDC_ISSUER': 'https://idp.example/realms/demo', 'OIDC_AUDIENCE': 'gateway-link'})
 
 from fastapi.testclient import TestClient  # noqa: E402
 
