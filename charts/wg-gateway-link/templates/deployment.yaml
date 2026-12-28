@@ -1,0 +1,344 @@
+{{- if not (and .Values.oidc.issuer .Values.oidc.audience) }}
+{{- fail "oidc.issuer and oidc.audience are required" }}
+{{- end }}
+{{- if and .Values.wireguard.enabled (not .Values.wireguard.address) }}
+{{- fail "wireguard.address is required with the hub, e.g. 100.96.0.1/16" }}
+{{- end }}
+{{- if and .Values.wireguard.generateKey (not .Values.wireguard.persistence.enabled) }}
+{{- fail "wireguard.generateKey needs wireguard.persistence: the key must survive a restart" }}
+{{- end }}
+{{- $full := include "gwl.fullname" . -}}
+{{- $state := and .Values.wireguard.enabled .Values.wireguard.persistence.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}
+  labels: {{- include "gwl.labels" . | nindent 4 }}
+spec:
+  # One, always: it holds SSH sessions and owns the hub's interface. Recreate,
+  # so two hubs never claim the same key at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "gwl.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "gwl.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Group-owns the secret and state volumes, so the unprivileged app can
+      # read them at 0440.
+      securityContext:
+        fsGroup: {{ .Values.runAsUser }}
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      # A device is an untrusted peer one tunnel away; nothing here needs the
+      # cluster's API.
+      automountServiceAccountToken: false
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+        - name: ephemeral
+          emptyDir: {medium: Memory, sizeLimit: 8Mi}
+        {{- if include "gwl.hasSsh" . }}
+        - name: ssh
+          secret:
+            secretName: {{ include "gwl.sshSecret" . }}
+            # 0440: OpenSSH refuses a key that is group-writable, not readable.
+            defaultMode: 0440
+            optional: true
+        {{- end }}
+        {{- if include "gwl.hasConsoleCa" . }}
+        - name: console-ca
+          secret:
+            secretName: {{ include "gwl.consoleCaSecret" . }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if or .Values.models .Values.recipes }}
+        - name: config
+          configMap:
+            name: {{ $full }}
+            items:
+              {{- if .Values.models }}
+              - {key: models.json, path: models.json}
+              {{- end }}
+              {{- range $i, $r := .Values.recipes }}
+              - {key: recipe-{{ $i }}.json, path: recipes/{{ $r.ref }}.json}
+              {{- end }}
+        {{- end }}
+        {{- if .Values.wireguard.enabled }}
+        - name: hub-tmp
+          emptyDir: {medium: Memory, sizeLimit: 8Mi}
+        {{- if not .Values.wireguard.generateKey }}
+        - name: wireguard-key
+          secret:
+            secretName: {{ include "gwl.wireguardSecret" . }}
+            defaultMode: 0400
+        {{- end }}
+        # The peer set in, the status out; and with generateKey the hub's key,
+        # on a subPath only the hub mounts.
+        - name: wireguard-state
+          {{- if $state }}
+          persistentVolumeClaim:
+            claimName: {{ include "gwl.stateClaim" . }}
+          {{- else }}
+          emptyDir: {medium: Memory, sizeLimit: 8Mi}
+          {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      containers:
+        {{- if .Values.wireguard.enabled }}
+        - name: wireguard
+          image: {{ include "gwl.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/app/wireguard/hub.sh"]
+          # Root with NET_ADMIN, this container alone: the app beside it keeps
+          # neither, so a flaw in the HTTP surface cannot touch the tunnel.
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+          ports:
+            - name: wireguard
+              containerPort: {{ .Values.wireguard.listenPort }}
+              protocol: UDP
+          env:
+            - name: WIREGUARD_HUB_ADDRESS
+              value: {{ .Values.wireguard.address | quote }}
+            - name: WIREGUARD_LISTEN_PORT
+              value: {{ .Values.wireguard.listenPort | quote }}
+            - name: WIREGUARD_PRIVATE_KEY_FILE
+              value: /etc/wireguard-hub/private.key
+            - name: WIREGUARD_GENERATE_KEY
+              value: {{ .Values.wireguard.generateKey | ternary "1" "0" | quote }}
+            - name: WIREGUARD_STATE_DIR
+              value: /run/wireguard
+            - name: NETGUARD_INTERFACES
+              value: {{ .Values.wireguard.netguardInterfaces | quote }}
+            {{- with .Values.wireguard.netguardAllowInbound }}
+            - name: NETGUARD_ALLOW_INBOUND
+              value: {{ . | quote }}
+            {{- end }}
+          volumeMounts:
+            {{- if .Values.wireguard.generateKey }}
+            - name: wireguard-state
+              mountPath: /etc/wireguard-hub
+              subPath: hub-key
+            {{- else }}
+            - name: wireguard-key
+              mountPath: /etc/wireguard-hub
+              readOnly: true
+            {{- end }}
+            - name: wireguard-state
+              mountPath: /run/wireguard
+              {{- if $state }}
+              subPath: state
+              {{- end }}
+            - name: hub-tmp
+              mountPath: /tmp
+          resources: {{- toYaml .Values.wireguard.resources | nindent 12 }}
+        {{- end }}
+        - name: app
+          image: {{ include "gwl.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            runAsUser: {{ .Values.runAsUser }}
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+          env:
+            - name: LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: OIDC_AUDIENCE
+              value: {{ .Values.oidc.audience | quote }}
+            {{- with .Values.oidc.jwksUrl }}
+            - name: OIDC_JWKS_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.allowedClients }}
+            - name: OIDC_ALLOWED_CLIENTS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.requiredScope }}
+            - name: OIDC_REQUIRED_SCOPE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.requiredRole }}
+            - name: OIDC_REQUIRED_ROLE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.roleClient }}
+            - name: OIDC_ROLE_CLIENT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: GATEWAY_VPN_CIDRS
+              value: {{ join "," .Values.network.cidrs | quote }}
+            - name: GATEWAY_CLUSTER_CIDRS
+              value: {{ join "," .Values.network.clusterCidrs | quote }}
+            - name: LAN_FORWARD_PORTS
+              value: {{ .Values.network.lanForwardPorts | quote }}
+            {{- with .Values.network.name }}
+            - name: GATEWAY_LINK_NETWORK
+              value: {{ . | quote }}
+            {{- end }}
+            - name: WIREGUARD_HUB
+              value: {{ .Values.wireguard.enabled | ternary "1" "0" | quote }}
+            {{- if .Values.wireguard.enabled }}
+            - name: WIREGUARD_HUB_ADDRESS
+              value: {{ .Values.wireguard.address | quote }}
+            - name: WIREGUARD_STATE_DIR
+              value: /run/wireguard
+            {{- end }}
+            - name: GATEWAY_EPHEMERAL_DIR
+              value: /run/ephemeral
+            - name: GATEWAY_SSH_USER
+              value: {{ .Values.ssh.user | quote }}
+            {{- if include "gwl.hasSsh" . }}
+            - name: GATEWAY_SSH_KNOWN_HOSTS_PATH
+              value: /etc/gateway-ssh/known_hosts
+            # Offered only when the file is there.
+            - name: GATEWAY_SSH_KEY_PATH
+              value: /etc/gateway-ssh/id_ed25519
+            {{- end }}
+            {{- with .Values.ssh.tuiCommand }}
+            - name: GATEWAY_TUI_COMMAND
+              value: {{ . | quote }}
+            {{- end }}
+            - name: SESSION_SEAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "gwl.sealSecret" . }}
+                  key: seal.key
+            {{- if .Values.sessions.storeUrlSecret.name }}
+            {{- include "gwl.secretEnv" (dict "env" "SESSION_STORE_URL" "ref" .Values.sessions.storeUrlSecret) | nindent 12 }}
+            {{- else if .Values.sessions.storeUrl }}
+            - name: SESSION_STORE_URL
+              value: {{ .Values.sessions.storeUrl | quote }}
+            {{- end }}
+            - name: SESSION_IDLE_SECONDS
+              value: {{ .Values.sessions.idleSeconds | quote }}
+            - name: SESSION_TTL_SECONDS
+              value: {{ .Values.sessions.ttlSeconds | quote }}
+            - name: SESSION_COOKIE
+              value: {{ .Values.sessions.cookie | quote }}
+            {{- if include "gwl.hasConsoleCa" . }}
+            - name: CONSOLE_CA_CERT_FILE
+              value: /etc/console-ca/ca.pem
+            {{- end }}
+            {{- with .Values.consoleCa.namePattern }}
+            - name: CONSOLE_NAME_PATTERN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.models }}
+            - name: GATEWAY_MODELS_PATH
+              value: /etc/gateway-link/models.json
+            {{- end }}
+            {{- if .Values.recipes }}
+            - name: RECIPE_DIR
+              value: /etc/gateway-link/recipes
+            {{- end }}
+            {{- with .Values.audit.webhookUrl }}
+            - name: AUDIT_WEBHOOK_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.audit.webhookSecret.name }}
+            {{- include "gwl.secretEnv" (dict "env" "AUDIT_WEBHOOK_SECRET" "ref" .Values.audit.webhookSecret) | nindent 12 }}
+            {{- end }}
+            {{- if .Values.rateLimit.redisUrlSecret.name }}
+            {{- include "gwl.secretEnv" (dict "env" "RATE_LIMIT_REDIS_URL" "ref" .Values.rateLimit.redisUrlSecret) | nindent 12 }}
+            {{- else if .Values.rateLimit.redisUrl }}
+            - name: RATE_LIMIT_REDIS_URL
+              value: {{ .Values.rateLimit.redisUrl | quote }}
+            {{- end }}
+            - name: ERROR_HEADER
+              value: {{ .Values.errors.header | quote }}
+            {{- with .Values.errors.productName }}
+            - name: PRODUCT_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.plugins }}
+            - name: GATEWAY_LINK_PLUGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: ephemeral
+              mountPath: /run/ephemeral
+            {{- if include "gwl.hasSsh" . }}
+            - name: ssh
+              mountPath: /etc/gateway-ssh
+              readOnly: true
+            {{- end }}
+            {{- if include "gwl.hasConsoleCa" . }}
+            - name: console-ca
+              mountPath: /etc/console-ca
+              readOnly: true
+            {{- end }}
+            {{- if or .Values.models .Values.recipes }}
+            - name: config
+              mountPath: /etc/gateway-link
+              readOnly: true
+            {{- end }}
+            {{- if .Values.wireguard.enabled }}
+            - name: wireguard-state
+              mountPath: /run/wireguard
+              {{- if $state }}
+              subPath: state
+              {{- end }}
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            failureThreshold: 6
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

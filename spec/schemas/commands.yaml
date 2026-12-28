@@ -1,0 +1,96 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Commands on a gateway
+$defs:
+  Credentialed:
+    allOf:
+      - $ref: target.yaml#/$defs/Target
+      - type: object
+        properties:
+          credential:
+            allOf:
+              - $ref: credential.yaml#/$defs/Credential
+              - properties:
+                  kind: {enum: [ssh-key, ssh-password]}
+          audit: {$ref: credential.yaml#/$defs/Audit}
+
+  Exec:
+    allOf:
+      - $ref: '#/$defs/Credentialed'
+      - type: object
+        required: [command]
+        properties:
+          command: {type: string, minLength: 1, maxLength: 8192}
+          stdin: {type: string, contentEncoding: base64, description: At most 8 MiB decoded.}
+          timeout: {type: number, minimum: 1, maximum: 90, default: 30}
+
+  ExecResult:
+    type: object
+    required: [exitStatus, timedOut, truncated, stdout, stderr]
+    properties:
+      exitStatus: {type: [integer, 'null']}
+      timedOut: {type: boolean}
+      truncated: {type: boolean}
+      stdout: {type: string, contentEncoding: base64}
+      stderr: {type: string, contentEncoding: base64}
+
+  StatusResult:
+    type: object
+    required: [gatewayId, model, exitStatus, output]
+    properties:
+      gatewayId: {type: string}
+      model: {type: string}
+      exitStatus: {type: [integer, 'null']}
+      output: {type: string}
+
+  RestartResult:
+    type: object
+    required: [exitStatus, output]
+    properties:
+      exitStatus: {type: [integer, 'null']}
+      output: {type: string}
+
+  Speedtest:
+    allOf:
+      - $ref: target.yaml#/$defs/Target
+      - type: object
+        required: [mgmtUiPort]
+        properties:
+          seconds: {type: integer, minimum: 3, maximum: 15, default: 10}
+
+  SpeedResult:
+    type: object
+    required: [downloadMbps, uploadMbps, pingMs, bytesReceived, bytesSent]
+    properties:
+      downloadMbps: {type: number}
+      uploadMbps: {type: number}
+      pingMs: {type: number}
+      bytesReceived: {type: integer}
+      bytesSent: {type: integer}
+
+  SessionKey:
+    type: object
+    required: [keyId, publicKey]
+    properties:
+      keyId: {type: string, pattern: '^[0-9a-f]{32}$'}
+      publicKey: {$ref: common.yaml#/$defs/SshPublicKeyLine}
+
+  HostKey:
+    type: object
+    required: [hostKey]
+    properties:
+      hostKey: {$ref: common.yaml#/$defs/SshPublicKeyLine}
+
+  Health:
+    type: object
+    required: [status, models, sshKeyConfigured, network, cidrs, hub, sessionStore, plugins]
+    properties:
+      status: {const: ok}
+      models: {type: array, items: {type: string}}
+      sshKeyConfigured: {type: boolean}
+      network: {type: string}
+      cidrs: {type: array, items: {type: string}}
+      hub: {type: boolean}
+      tunnelUp: {type: [boolean, 'null']}
+      sessionStore: {type: string, enum: [shared, process]}
+      plugins: {type: array, items: {type: string}}
+    additionalProperties: true

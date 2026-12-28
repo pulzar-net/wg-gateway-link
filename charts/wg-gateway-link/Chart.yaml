@@ -1,0 +1,13 @@
+apiVersion: v2
+name: wg-gateway-link
+description: A WireGuard hub and the one route from a support console to the devices behind it
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+license: Apache-2.0
+home: https://github.com/pulzar-net/wg-gateway-link
+sources:
+  - https://github.com/pulzar-net/wg-gateway-link
+maintainers:
+  - name: Joseph Telaak
+    email: joseph@pulzr.net

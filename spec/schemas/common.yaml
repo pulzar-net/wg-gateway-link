@@ -1,0 +1,37 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Common values
+$defs:
+  WireguardKey:
+    description: A WireGuard public key, as pulzros-manager's spec writes it.
+    type: string
+    pattern: '^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$'
+  Ipv4:
+    type: string
+    format: ipv4
+  IpAddress:
+    description: A literal address; never a hostname, which would let DNS choose the target.
+    type: string
+    anyOf:
+      - format: ipv4
+      - format: ipv6
+  Port:
+    type: integer
+    minimum: 1
+    maximum: 65535
+  GatewayId:
+    description: The caller's id for the gateway. Used in logs and audit events; never dialled.
+    type: string
+    minLength: 1
+  SshPublicKeyLine:
+    description: '`<type> <base64>`, the key half of a known_hosts line.'
+    type: string
+    pattern: '^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|ssh-rsa) [A-Za-z0-9+/]+={0,3}$'
+  Error:
+    description: >
+      A refusal by gateway-link itself. Its answers carry the ERROR_HEADER
+      header (default X-Gateway-Link-Error); a device's own answers through
+      the proxy never do.
+    type: object
+    required: [error]
+    properties:
+      error: {type: string}

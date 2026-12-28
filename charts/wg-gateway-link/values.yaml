@@ -1,0 +1,161 @@
+# wg-gateway-link: one replica, always. It holds SSH sessions and owns the
+# hub's interface; two pods would split both.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/pulzar-net/wg-gateway-link
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The image's gwlink user; also the pod's fsGroup, so it can read its secrets.
+runAsUser: 10004
+
+service:
+  port: 5200
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+resources:
+  requests: {cpu: 25m, memory: 128Mi}
+  limits: {cpu: 500m, memory: 512Mi}
+
+# Who may call: OIDC client-credentials tokens. Both issuer and audience are
+# required; without them every route but /health answers 503.
+oidc:
+  issuer: ""
+  audience: ""
+  # Defaults to the issuer's discovery document.
+  jwksUrl: ""
+  allowedClients: []
+  requiredScope: ""
+  requiredRole: ""
+  roleClient: ""
+
+# The ranges devices live in. Nothing outside them is ever dialled; with none,
+# nothing is.
+network:
+  name: ""
+  cidrs: []
+  # Refused even inside cidrs: k3s's defaults.
+  clusterCidrs:
+    - 10.42.0.0/16
+    - 10.43.0.0/16
+  lanForwardPorts: "40000-40015"
+
+wireguard:
+  enabled: true
+  # The hub's address with prefix; refused as a target.
+  address: ""
+  listenPort: 51820
+  serviceType: LoadBalancer
+  # Extra fields for the UDP Service (loadBalancerIP, externalTrafficPolicy...).
+  service: {}
+  serviceAnnotations: {}
+  # The hub's private key, one of three ways:
+  #   generateKey: true   made by the hub on first start, on the state volume,
+  #                       readable by the hub container only (needs
+  #                       persistence). Its public key is in /wireguard/status.
+  #   existingSecret      a Secret you manage, key `private.key`.
+  #   privateKey          given here; kept as deployed when later omitted.
+  generateKey: false
+  existingSecret: ""
+  privateKey: ""
+  # Interfaces whose peers may not open connections into the pod, and
+  # IFACE:PORT exceptions for a plugin that listens on a tunnel.
+  netguardInterfaces: "wg0"
+  netguardAllowInbound: ""
+  persistence:
+    # The peer set survives a restart, so the fleet is back in seconds; the
+    # generated key lives here too.
+    enabled: true
+    size: 32Mi
+    storageClass: ""
+    existingClaim: ""
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 200m, memory: 64Mi}
+
+ssh:
+  user: root
+  # A Secret you manage with `id_ed25519` and/or `known_hosts`, or the values
+  # below (kept as deployed when later omitted).
+  existingSecret: ""
+  # The fleet key, offered after certificates and credential keys. Optional.
+  privateKey: ""
+  # Pinned host keys, known_hosts format, for calls that pin none.
+  knownHosts: ""
+  # What the `tui` socket runs on a gateway. Empty: the socket refuses.
+  tuiCommand: ""
+
+# Device web UI sessions (the session jar).
+sessions:
+  # redis:// or rediss:// (Redis or Valkey). Needed with more than one
+  # replica; one replica keeps them in process.
+  storeUrl: ""
+  # Or from a Secret: {name, key}.
+  storeUrlSecret: {}
+  idleSeconds: 180
+  ttlSeconds: 3600
+  cookie: gwl_session
+  # The seal key: generated into a Secret on install and kept across
+  # upgrades, unless you name your own (key `seal.key`, 32 bytes base64).
+  sealKeySecret: ""
+
+# The CA that signs devices' console certificates (PEM), for name pinning.
+consoleCa:
+  existingSecret: ""
+  certificate: ""
+  namePattern: ""
+
+# The models catalog (JSON); empty uses the bundled one.
+models: ""
+
+# Login recipes: each {ref, document}. ref is what a credential names, e.g.
+# acme/router@1.
+recipes: []
+
+audit:
+  webhookUrl: ""
+  # A Secret {name, key} holding the HMAC key for X-Audit-Signature.
+  webhookSecret: {}
+
+rateLimit:
+  redisUrl: ""
+  redisUrlSecret: {}
+
+errors:
+  header: X-Gateway-Link-Error
+  productName: ""
+
+# Modules to load (GATEWAY_LINK_PLUGINS); install them in an image FROM this one.
+plugins: []
+
+logLevel: INFO
+
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+# Sidecars beside the app and the hub, e.g. another tunnel client.
+extraContainers: []
+
+networkPolicy:
+  enabled: true
+  # Who may call: NetworkPolicy `from` peers. Empty admits no one.
+  callers: []
+  #  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: console}}
+  #    podSelector: {matchLabels: {app.kubernetes.io/name: console}}
+  # The node's bridge address (kubelet probes, servicelb's SNAT for WireGuard).
+  nodeBridge: ""
+  # Node addresses, refused like the cluster's ranges.
+  nodeCidrs: []
+  # Extra egress rules: an in-cluster Redis, an in-cluster OIDC issuer.
+  extraEgress: []

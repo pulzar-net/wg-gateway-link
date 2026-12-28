@@ -1,0 +1,9 @@
+oidc:
+  issuer: https://idp.example/realms/support
+  audience: gateway-link
+network:
+  cidrs: [10.200.0.0/16]
+wireguard:
+  enabled: false
+networkPolicy:
+  enabled: false

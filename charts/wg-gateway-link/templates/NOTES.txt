@@ -1,0 +1,14 @@
+wg-gateway-link is running as {{ include "gwl.fullname" . }}:{{ .Values.service.port }}.
+{{- if not .Values.network.cidrs }}
+
+No gateway ranges are set (network.cidrs): every address is refused until they are.
+{{- end }}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.callers) }}
+
+networkPolicy.callers is empty: nothing can call the API yet.
+{{- end }}
+{{- if .Values.wireguard.enabled }}
+
+The hub listens on UDP {{ .Values.wireguard.listenPort }} ({{ include "gwl.fullname" . }}-wireguard).
+Its public key: GET /wireguard/status, field publicKey.
+{{- end }}

@@ -1,0 +1,45 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Device web UI sessions
+$defs:
+  Open:
+    allOf:
+      - $ref: target.yaml#/$defs/Target
+      - type: object
+        required: [credential]
+        properties:
+          credential:
+            allOf:
+              - $ref: credential.yaml#/$defs/Credential
+              - properties:
+                  kind: {enum: [basic, digest, form]}
+          audit: {$ref: credential.yaml#/$defs/Audit}
+          idleSeconds: {type: integer, minimum: 30, maximum: 1800}
+          ttlSeconds: {type: integer, minimum: 60, maximum: 43200}
+
+  Opened:
+    type: object
+    required: [sessionId, cookie, setCookie, idleSeconds, expiresAt]
+    properties:
+      sessionId:
+        description: >
+          gateway-link's own session id. Give it to the browser as the cookie,
+          or send it as X-Gateway-Session. It is the only thing of the
+          sign-in that leaves this service.
+        type: string
+        pattern: '^[A-Za-z0-9_-]{40,64}$'
+      cookie:
+        type: object
+        required: [name, value]
+        properties:
+          name: {type: string}
+          value: {type: string}
+      setCookie: {type: string, description: A Set-Cookie value for the browser, HttpOnly and Secure.}
+      idleSeconds: {type: integer}
+      expiresAt: {type: integer, description: Unix seconds.}
+
+  Closed:
+    type: object
+    required: [closed, signedOut]
+    properties:
+      closed: {const: true}
+      signedOut: {type: boolean, description: Whether the device's own logout ran and was answered.}

@@ -1,0 +1,59 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: How to reach one gateway
+description: >
+  Sent with every call: gateway-link keeps no inventory. Each address is
+  checked against GATEWAY_VPN_CIDRS before anything is dialled.
+$defs:
+  Target:
+    type: object
+    required: [mgmtHost]
+    properties:
+      mgmtHost: {$ref: common.yaml#/$defs/IpAddress}
+      mgmtSshPort:
+        $ref: common.yaml#/$defs/Port
+        default: 22
+      mgmtUiPort:
+        description: The web UI's port. Unset, the model's default.
+        $ref: common.yaml#/$defs/Port
+      mgmtUiScheme:
+        type: string
+        enum: [http, https]
+        default: http
+      mgmtUiVerify:
+        description: >
+          The name the device's console certificate must carry (CONSOLE_CA_CERT_FILE
+          signs it; CONSOLE_NAME_PATTERN bounds it). Unset, an https device is not verified.
+        type: string
+      model:
+        description: A key of the models catalog; selects the status and restart commands.
+        type: string
+      sshUser: {type: string}
+      sshHostKey:
+        description: The host key the gateway reported for itself. Unset, the known_hosts file.
+        $ref: common.yaml#/$defs/SshPublicKeyLine
+      sshKeyId:
+        description: A key from POST /ssh/keys.
+        type: string
+        pattern: '^[0-9a-f]{32}$'
+      sshCertificate:
+        description: An OpenSSH certificate for that key, signed by a CA the gateway trusts.
+        type: string
+      fleetKey:
+        description: false never offers the fleet key to this gateway.
+        type: boolean
+        default: true
+
+  Forward:
+    description: A client on the gateway's LAN, through the forward the gateway opened.
+    type: object
+    required: [target, port]
+    properties:
+      target:
+        type: object
+        required: [mgmtHost]
+        properties:
+          mgmtHost: {$ref: common.yaml#/$defs/IpAddress}
+      port:
+        description: One of LAN_FORWARD_PORTS (default 40000-40015).
+        $ref: common.yaml#/$defs/Port
+      label: {type: string, maxLength: 64}

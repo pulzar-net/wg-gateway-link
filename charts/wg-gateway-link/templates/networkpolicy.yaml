@@ -1,0 +1,65 @@
+{{- if .Values.networkPolicy.enabled }}
+# Only the callers you name reach the API; devices reach the hub's UDP port;
+# the pod reaches DNS and the internet, never the cluster or the nodes. A
+# shell on a device is one tunnel away from this pod's namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gwl.fullname" . }}
+  labels: {{- include "gwl.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "gwl.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- with .Values.networkPolicy.callers }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.service.port }}
+    {{- end }}
+    {{- with .Values.networkPolicy.nodeBridge }}
+    # Kubelet probes come from the node's bridge address.
+    - from:
+        - ipBlock: {cidr: {{ . | quote }}}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.service.port }}
+    {{- end }}
+    {{- if .Values.wireguard.enabled }}
+    - ports:
+        - protocol: UDP
+          port: {{ .Values.wireguard.listenPort }}
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- if and .Values.wireguard.enabled .Values.networkPolicy.nodeBridge }}
+    # servicelb SNATs devices' WireGuard packets to the bridge address, so the
+    # hub's replies go there.
+    - to:
+        - ipBlock: {cidr: {{ .Values.networkPolicy.nodeBridge | quote }}}
+      ports:
+        - protocol: UDP
+          port: {{ .Values.wireguard.listenPort }}
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    # Devices' WireGuard endpoints and the OIDC issuer are on the internet
+    # with no fixed address: the internet, minus the cluster, the nodes and
+    # link-local.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- range (concat .Values.network.clusterCidrs .Values.networkPolicy.nodeCidrs (list "169.254.0.0/16")) }}
+              - {{ . | quote }}
+              {{- end }}
+{{- end }}

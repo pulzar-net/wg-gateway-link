@@ -1,0 +1,301 @@
+"""The server-side session jar: a device's sign-in, kept here, not in the browser.
+
+When a caller opens a device session with a credential (POST
+/gateways/{id}/ui-sessions), gateway-link signs in to the device and keeps
+what the device gave back: its cookies, and the Authorization it needs on
+every request. The browser gets only gateway-link's own session id. Every
+proxied request carrying that id has the device's sign-in put back on its way
+to the device, and every Set-Cookie the device answers with is taken into the
+jar instead of reaching the browser.
+
+Each record is sealed (AES-256-GCM) before it is stored, and is stored under
+an HMAC of the session id, not the id: a copy of the store opens nothing.
+
+  SESSION_STORE_URL       redis:// or rediss:// (Redis or Valkey). Unset: in
+                          this process, which suits the single replica the
+                          chart runs.
+  SESSION_SEAL_KEY        32 bytes, base64. Or SESSION_SEAL_KEY_FILE, made on
+                          first start when missing. Neither: a key made for
+                          this process, so sessions end with it.
+
+Two clocks: the idle TTL (short, since a small device has few session slots,
+refreshed by every request) and the absolute TTL (the person's own session).
+A record past its idle deadline is kept a little longer so the sweeper can
+sign out of the device before it is dropped.
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+log = logging.getLogger(__name__)
+
+PREFIX = os.getenv('SESSION_STORE_PREFIX', 'gwl')
+# How long past its idle deadline a record waits for the sweeper's sign-out.
+GRACE = 120
+MIN_IDLE, MAX_IDLE, DEFAULT_IDLE = 30, 1800, int(os.getenv('SESSION_IDLE_SECONDS', '180'))
+MAX_TTL, DEFAULT_TTL = 12 * 3600, int(os.getenv('SESSION_TTL_SECONDS', '3600'))
+COOKIE = os.getenv('SESSION_COOKIE', 'gwl_session')
+_ID_BYTES = 32
+
+
+def _load_key():
+    value = os.getenv('SESSION_SEAL_KEY', '').strip()
+    if value:
+        value = value.replace('+', '-').replace('/', '_').rstrip('=')
+        key = base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+        if len(key) != 32:
+            raise ValueError('SESSION_SEAL_KEY is 32 bytes, base64')
+        return key
+    path = os.getenv('SESSION_SEAL_KEY_FILE', '').strip()
+    if path:
+        try:
+            with open(path, 'rb') as handle:
+                key = handle.read()
+            if len(key) == 32:
+                return key
+        except FileNotFoundError:
+            pass
+        key = AESGCM.generate_key(bit_length=256)
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        fd = os.open(path + '.tmp', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(key)
+        os.replace(path + '.tmp', path)
+        log.info('made a session seal key at %s', path)
+        return key
+    log.warning('no SESSION_SEAL_KEY: device sessions end when this process does')
+    return AESGCM.generate_key(bit_length=256)
+
+
+def new_id():
+    return secrets.token_urlsafe(_ID_BYTES)
+
+
+def valid_id(value):
+    return isinstance(value, str) and 40 <= len(value) <= 64 and all(
+        c.isalnum() or c in '-_' for c in value)
+
+
+class _Memory:
+    """The store in this process: dict and lock, with Redis's few verbs."""
+
+    def __init__(self):
+        self._data = {}
+        self._idle = {}
+        self._lock = threading.RLock()
+
+    def get(self, key):
+        with self._lock:
+            item = self._data.get(key)
+            if item is None or item[1] < time.time():
+                self._data.pop(key, None)
+                return None
+            return item[0]
+
+    def set(self, key, value, ex):
+        with self._lock:
+            self._data[key] = (value, time.time() + ex)
+
+    def expire(self, key, ex):
+        with self._lock:
+            if key in self._data:
+                self._data[key] = (self._data[key][0], time.time() + ex)
+
+    def delete(self, key):
+        with self._lock:
+            self._data.pop(key, None)
+            self._idle.pop(key, None)
+
+    def idle_at(self, key, when):
+        with self._lock:
+            self._idle[key] = when
+
+    def idle_before(self, when):
+        with self._lock:
+            return [k for k, t in self._idle.items() if t <= when]
+
+    def lock(self, key):
+        return self._lock
+
+
+class _Redis:
+    def __init__(self, url):
+        import redis
+        self._r = redis.Redis.from_url(url, socket_timeout=2, socket_connect_timeout=2)
+        self._zset = f'{PREFIX}:idle'
+
+    def get(self, key):
+        return self._r.get(key)
+
+    def set(self, key, value, ex):
+        self._r.set(key, value, ex=ex)
+
+    def expire(self, key, ex):
+        self._r.expire(key, ex)
+
+    def delete(self, key):
+        pipe = self._r.pipeline()
+        pipe.delete(key)
+        pipe.zrem(self._zset, key)
+        pipe.execute()
+
+    def idle_at(self, key, when):
+        self._r.zadd(self._zset, {key: when})
+
+    def idle_before(self, when):
+        return [k.decode() if isinstance(k, bytes) else k
+                for k in self._r.zrangebyscore(self._zset, '-inf', when, start=0, num=100)]
+
+    def lock(self, key):
+        return self._r.lock(f'{key}:lock', timeout=10, blocking_timeout=5)
+
+
+class Jar:
+    def __init__(self, url=None, key=None):
+        url = os.getenv('SESSION_STORE_URL', '').strip() if url is None else url
+        self._store = _Redis(url) if url else _Memory()
+        self._key = key or _load_key()
+        self._aead = AESGCM(self._key)
+        self.shared = bool(url)
+
+    # ── names and sealing ──────────────────────────────────────────────────
+
+    def _name(self, session_id):
+        digest = hmac.new(self._key, session_id.encode(), hashlib.sha256).hexdigest()
+        return f'{PREFIX}:s:{digest}'
+
+    def _seal(self, name, record):
+        nonce = os.urandom(12)
+        plain = json.dumps(record, separators=(',', ':')).encode()
+        return nonce + self._aead.encrypt(nonce, plain, name.encode())
+
+    def _open(self, name, blob):
+        if blob is None:
+            return None
+        try:
+            plain = self._aead.decrypt(blob[:12], blob[12:], name.encode())
+        except Exception:  # noqa: BLE001 -- another key's record, or tampered
+            log.warning('a session record did not open; dropped')
+            self._store.delete(name)
+            return None
+        return json.loads(plain)
+
+    # ── the record's life ──────────────────────────────────────────────────
+
+    def _put(self, name, record):
+        now = time.time()
+        idle_deadline = min(now + record['idle'], record['expires'])
+        record['idleUntil'] = idle_deadline
+        self._store.set(name, self._seal(name, record), ex=max(1, int(idle_deadline - now) + GRACE))
+        self._store.idle_at(name, idle_deadline)
+
+    def create(self, record, idle=None, ttl=None):
+        """Store a new session; its id, which only the caller ever holds."""
+        idle = min(max(int(idle or DEFAULT_IDLE), MIN_IDLE), MAX_IDLE)
+        ttl = min(max(int(ttl or DEFAULT_TTL), idle), MAX_TTL)
+        now = time.time()
+        record = {**record, 'idle': idle, 'created': now, 'expires': now + ttl}
+        session_id = new_id()
+        self._put(self._name(session_id), record)
+        return session_id, record
+
+    def get(self, session_id, touch=True):
+        """The live record, its idle clock restarted; None when it is gone
+        or past either deadline."""
+        if not valid_id(session_id):
+            return None
+        name = self._name(session_id)
+        record = self._open(name, self._store.get(name))
+        if record is None or record.get('idleUntil', 0) <= time.time():
+            return None
+        if touch:
+            self._put(name, record)
+        return record
+
+    def update(self, session_id, change):
+        """Apply change(record) under the session's lock and store the result."""
+        name = self._name(session_id)
+        with self._store.lock(name):
+            record = self._open(name, self._store.get(name))
+            if record is None:
+                return None
+            change(record)
+            self._put(name, record)
+            return record
+
+    def delete(self, session_id):
+        """Remove a session; the record it held, to sign out with."""
+        if not valid_id(session_id):
+            return None
+        name = self._name(session_id)
+        record = self._open(name, self._store.get(name))
+        self._store.delete(name)
+        return record
+
+    def idle_expired(self):
+        """(name, record) for sessions past their idle deadline, taken out of
+        the store: the sweeper signs each out of its device."""
+        out = []
+        for name in self._store.idle_before(time.time()):
+            record = self._open(name, self._store.get(name))
+            self._store.delete(name)
+            if record is not None:
+                out.append((name, record))
+        return out
+
+
+# ── cookies ──────────────────────────────────────────────────────────────────
+
+def absorb(cookies, set_cookie_headers, request_path='/'):
+    """Take Set-Cookie header values into `cookies` (a list of
+    {name, value, path, expires}), the newest of each name and path wins."""
+    from http.cookies import CookieError, SimpleCookie
+    from email.utils import parsedate_to_datetime
+
+    default_path = request_path.rsplit('/', 1)[0] or '/'
+    now = time.time()
+    for header in set_cookie_headers:
+        parsed = SimpleCookie()
+        try:
+            parsed.load(header)
+        except CookieError:
+            continue
+        for name, morsel in parsed.items():
+            path = morsel['path'] or default_path
+            expires = None
+            if morsel['max-age']:
+                try:
+                    expires = now + int(morsel['max-age'])
+                except ValueError:
+                    pass
+            elif morsel['expires']:
+                try:
+                    expires = parsedate_to_datetime(morsel['expires']).timestamp()
+                except (TypeError, ValueError):
+                    pass
+            cookies[:] = [c for c in cookies if not (c['name'] == name and c['path'] == path)]
+            if expires is None or expires > now:
+                cookies.append({'name': name, 'value': morsel.value, 'path': path,
+                                'expires': expires})
+    return cookies
+
+
+def cookie_header(cookies, request_path='/'):
+    """The Cookie header value for a request to `request_path`, or None."""
+    now = time.time()
+    path = request_path or '/'
+    matched = [c for c in cookies
+               if (c.get('expires') is None or c['expires'] > now)
+               and (path == c['path'] or path.startswith(c['path'].rstrip('/') + '/')
+                    or c['path'] == '/')]
+    matched.sort(key=lambda c: -len(c['path']))
+    return '; '.join(f"{c['name']}={c['value']}" for c in matched) or None

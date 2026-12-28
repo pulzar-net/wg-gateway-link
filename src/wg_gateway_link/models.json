@@ -1,0 +1,21 @@
+{
+  "$comment": [
+    "The generic catalog, used when GATEWAY_MODELS_PATH is unset.",
+    "Replace it at deploy with your own (the Helm chart's `models` value).",
+    "uiPort null means the model has no web UI to proxy."
+  ],
+
+  "systemd": {
+    "label": "Linux gateway (systemd)",
+    "serviceName": "gateway",
+    "uiPort": null
+  },
+
+  "openwrt": {
+    "label": "OpenWrt gateway",
+    "serviceName": "uhttpd",
+    "uiPort": 443,
+    "statusCommand": "ubus call system board; uptime; df -h /",
+    "restartCommand": "/etc/init.d/uhttpd restart"
+  }
+}

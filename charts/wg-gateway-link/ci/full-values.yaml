@@ -1,0 +1,56 @@
+oidc:
+  issuer: https://idp.example/realms/support
+  audience: gateway-link
+  allowedClients: [console]
+  requiredRole: internal-service
+  roleClient: gateway-link
+network:
+  name: demo
+  cidrs: [100.96.0.0/16, 10.200.0.0/16]
+wireguard:
+  address: 100.96.0.1/16
+  privateKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+  netguardInterfaces: "wg0 tun*"
+  netguardAllowInbound: "tun*:5201"
+  serviceAnnotations: {example.com/lb: "true"}
+ssh:
+  privateKey: |
+    -----BEGIN OPENSSH PRIVATE KEY-----
+    not-a-real-key
+    -----END OPENSSH PRIVATE KEY-----
+  knownHosts: "100.96.0.2 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
+  tuiCommand: device-tui
+sessions:
+  storeUrlSecret: {name: valkey, key: url}
+consoleCa:
+  certificate: |
+    -----BEGIN CERTIFICATE-----
+    not-a-real-certificate
+    -----END CERTIFICATE-----
+models:
+  openwrt: {label: OpenWrt, serviceName: uhttpd, uiPort: 80, statusCommand: "ubus call system board"}
+recipes:
+  - ref: example/csrf-form@1
+    document: {recipe: 1, kind: form, steps: [{method: GET, path: /login}]}
+audit:
+  webhookUrl: https://audit.example/hook
+  webhookSecret: {name: audit, key: hmac}
+errors:
+  header: X-Console-Error
+  productName: the console
+plugins: [example_plugin]
+extraEnv:
+  - {name: EXAMPLE, value: "1"}
+extraContainers:
+  - name: tunnel
+    image: example/tunnel:1
+    securityContext: {capabilities: {add: [NET_ADMIN]}}
+networkPolicy:
+  callers:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: console}}
+      podSelector: {matchLabels: {app.kubernetes.io/name: console}}
+  nodeBridge: 10.42.1.1/32
+  nodeCidrs: [192.0.2.10/32]
+  extraEgress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: data}}}]
+      ports: [{protocol: TCP, port: 6379}]
