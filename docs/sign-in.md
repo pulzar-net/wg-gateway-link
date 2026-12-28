@@ -1,0 +1,85 @@
+# Signing in to devices
+
+The caller sends a credential with the request that needs it. gateway-link
+uses it once, drops it, and never logs or returns it. What it keeps is the
+device's answer: cookies, a token a recipe extracted.
+
+The exception is HTTP basic and digest: the device asks for them on every
+request, so the header (basic) or the username and password (digest) stay in
+the sealed session record until the session ends, and are gone with it. Use a
+form recipe where the device offers a session cookie.
+
+## The credential block
+
+```json
+{
+  "kind": "form",
+  "username": "admin",
+  "secret": "…",
+  "recipe": "acme/router@1",
+  "recipeDocument": { "recipe": 1, "…": "…" },
+  "form": { "path": "/login", "usernameField": "user", "passwordField": "pass" }
+}
+```
+
+| kind | used by | how |
+|---|---|---|
+| `basic` | `ui-sessions` | `Authorization: Basic`, added to each request in the session. |
+| `digest` | `ui-sessions` | HTTP Digest, primed with the last nonce so a request does not pay a 401 first. |
+| `form` | `ui-sessions` | A recipe, or the plain form login. |
+| `ssh-key` | shells, status, restart, exec | A private key (Ed25519, ECDSA or RSA, OpenSSH or PEM). |
+| `ssh-password` | the same | Offered only after every key, and on keyboard-interactive. |
+| `telnet` | `lan-telnet` | Typed on the login and password prompts, once each. |
+
+An `audit` object beside the credential (ticket, technician, anything) is
+copied into the audit events for that use.
+
+## Web UIs: the session jar
+
+1. `POST /gateways/{id}/ui-sessions` with the target and the credential.
+   gateway-link signs in and answers `{sessionId, cookie, setCookie,
+   idleSeconds, expiresAt}`.
+2. The caller gives the browser `setCookie` (or sends `X-Gateway-Session`
+   itself) and proxies `/gateways/{id}/ui/...` as before.
+3. On each request gateway-link adds the device's cookies and auth from the
+   jar, and takes the device's `Set-Cookie` into the jar. The browser never
+   sees a device cookie, only `gwl_session`.
+4. `DELETE /gateways/{id}/ui-sessions/{sessionId}` signs out (where the
+   recipe has a `logout`) and forgets the session. Idle sessions are signed
+   out the same way when they expire.
+
+A session is bound to its gateway and target: another gateway's id, host or
+port with it answers 403. An expired one answers 410.
+
+Records are sealed (AES-256-GCM, the key from `SESSION_SEAL_KEY`) and stored
+under an HMAC of the session id, so the store never holds a usable id or a
+readable cookie.
+
+Without a session, proxied requests carry no cookies from anyone else: the
+shared connection pool keeps none.
+
+## Shells
+
+The order SSH tries is: the call's certificate, the credential's key, the
+fleet key, the credential's password, then a person (keyboard-interactive
+relayed to the terminal). Each attempt with a credential is audited.
+
+On the `shell` and `tui` sockets the credential cannot go in the query: open
+with `?credential=1` and send a first text frame of NUL followed by
+`{"credential": {...}, "audit": {...}}`. On `session`, `lan-shell` and
+`lan-telnet` it goes in the first control frame beside the target.
+
+## Audit events
+
+Each is a JSON log line on the `wg_gateway_link.audit` logger, and a POST to
+`AUDIT_WEBHOOK_URL` when set:
+
+```json
+{"event": "credential.use", "at": "2026-12-28T15:04:05Z", "kind": "form",
+ "purpose": "ui-session", "result": "ok", "gatewayId": "…", "caller": "console",
+ "target": "100.96.0.9:443", "session": "3f2a…", "context": {"ticket": "T-1"}}
+```
+
+`result` is `ok`, `refused` or `error`. `session.open` and `session.close`
+(with `reason`: `closed` or `idle`, and `signedOut`) follow a UI session.
+`session` is a short hash of the id, never the id.

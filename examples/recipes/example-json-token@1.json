@@ -1,0 +1,15 @@
+{
+  "recipe": 1,
+  "kind": "form",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/api/session",
+      "json": {"user": "{{credential.username}}", "password": "{{credential.secret}}"},
+      "extract": {"token": {"from": "json", "pointer": "/token"}},
+      "expect": {"status": [200]}
+    }
+  ],
+  "inject": {"headers": {"Authorization": "Bearer {{var.token}}"}},
+  "logout": {"method": "DELETE", "path": "/api/session", "headers": {"Authorization": "Bearer {{var.token}}"}}
+}

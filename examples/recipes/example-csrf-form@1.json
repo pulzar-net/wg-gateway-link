@@ -1,0 +1,24 @@
+{
+  "recipe": 1,
+  "kind": "form",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/login",
+      "extract": {"csrf": {"from": "body", "regex": "name=\"csrf\" value=\"([A-Za-z0-9_-]{8,128})\""}}
+    },
+    {
+      "method": "POST",
+      "path": "/login",
+      "form": {
+        "username": "{{credential.username}}",
+        "password": "{{credential.secret}}",
+        "csrf": "{{var.csrf}}"
+      },
+      "expect": {"status": [302, 303], "newCookie": true, "locationNot": "/login"}
+    }
+  ],
+  "inject": {"headers": {"X-CSRF-Token": "{{var.csrf}}"}},
+  "logout": {"method": "POST", "path": "/logout", "form": {"csrf": "{{var.csrf}}"}},
+  "idleSeconds": 120
+}

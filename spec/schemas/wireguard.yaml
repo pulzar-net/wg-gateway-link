@@ -1,0 +1,57 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: The WireGuard hub
+$defs:
+  Peer:
+    description: >
+      A gateway (no `reach`) or a person's device (`reach`: the gateway
+      addresses it may open connections to, and nothing else).
+    type: object
+    required: [publicKey, address]
+    properties:
+      publicKey: {$ref: common.yaml#/$defs/WireguardKey}
+      address: {$ref: common.yaml#/$defs/Ipv4}
+      reach:
+        type: array
+        maxItems: 4096
+        items: {$ref: common.yaml#/$defs/Ipv4}
+
+  PeerSet:
+    type: object
+    required: [version, peers]
+    properties:
+      version: {type: string, minLength: 1, maxLength: 128}
+      peers: {type: array, items: {$ref: '#/$defs/Peer'}}
+
+  PeerSetApplied:
+    type: object
+    required: [version, peers]
+    properties:
+      version: {type: string}
+      peers: {type: integer, description: How many were kept; a device colliding with a gateway is left out.}
+
+  PeerState:
+    type: object
+    properties:
+      endpoint: {type: [string, 'null']}
+      latestHandshake: {type: integer, description: Unix seconds; 0 when never.}
+      rx: {type: integer}
+      tx: {type: integer}
+
+  Status:
+    type: object
+    required: [publicKey, peers]
+    properties:
+      version: {type: [string, 'null'], description: The peer set the hub last applied.}
+      publicKey: {$ref: common.yaml#/$defs/WireguardKey}
+      peers:
+        type: object
+        additionalProperties: {$ref: '#/$defs/PeerState'}
+
+  PeerKeys:
+    type: object
+    required: [keys]
+    properties:
+      keys:
+        type: array
+        maxItems: 2000
+        items: {$ref: common.yaml#/$defs/WireguardKey}

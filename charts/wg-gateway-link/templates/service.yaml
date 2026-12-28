@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gwl.fullname" . }}
+  labels: {{- include "gwl.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "gwl.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+    {{- if .Values.socks.enabled }}
+    - name: socks
+      port: {{ .Values.socks.port }}
+      targetPort: socks
+    {{- end }}
+{{- if .Values.wireguard.enabled }}
+---
+# The hub's public face: UDP only. Everything else stays cluster-internal.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gwl.fullname" . }}-wireguard
+  labels: {{- include "gwl.labels" . | nindent 4 }}
+  {{- with .Values.wireguard.serviceAnnotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.wireguard.serviceType }}
+  {{- with .Values.wireguard.service }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+  selector: {{- include "gwl.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: wireguard
+      protocol: UDP
+      port: {{ .Values.wireguard.listenPort }}
+      targetPort: wireguard
+{{- end }}

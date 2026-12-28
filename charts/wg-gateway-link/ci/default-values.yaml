@@ -1,0 +1,11 @@
+oidc:
+  issuer: https://idp.example/realms/support
+  audience: gateway-link
+network:
+  cidrs: [100.96.0.0/16]
+wireguard:
+  address: 100.96.0.1/16
+  generateKey: true
+networkPolicy:
+  callers:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: console}}

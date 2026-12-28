@@ -1,0 +1,18 @@
+{{- if and .Values.wireguard.enabled .Values.wireguard.persistence.enabled (not .Values.wireguard.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "gwl.fullname" . }}-state
+  labels: {{- include "gwl.labels" . | nindent 4 }}
+  annotations:
+    # A generated hub key lives here: losing it re-keys every gateway.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.wireguard.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.wireguard.persistence.size }}
+{{- end }}
