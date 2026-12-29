@@ -927,6 +927,9 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
         device = recipes.Device(_base_url(where), where['verify'])
         signed = await run_in_threadpool(recipes.sign_in, credential, device, where['scheme'],
                                          where['port'], bool(raw.get('lazy')))
+    except recipes.DeviceFailed as e:
+        credential.report('error', detail=str(e))
+        return _failure(request, 'device_failed')
     except recipes.LoginRefused as e:
         credential.report('refused', detail=str(e))
         return _failure(request, 'login_refused', status=403)
@@ -1133,14 +1136,28 @@ def _keep_digest(session_id, state):
     _jar.update(session_id, change)
 
 
-def _keep_http(session_id, auth):
-    """An http session's challenge and nonce count, as this request left them."""
+def _answer_http(session_id, login, method, uri, header=None):
+    """An http session's Authorization for one request, its nonce count
+    taken under the session's lock, so requests sent at once never share
+    one. With `header`, the device's challenge is learned first. (learned,
+    answer): learned is False when the challenge is one gateway-link cannot
+    answer, or the session is gone."""
+    out = {'learned': header is None, 'answer': None}
+
     def change(record):
-        if (record.get('auth') or {}).get('type') == 'http':
-            record['auth'] = {**record['auth'], 'state': auth['state'], 'nonce': auth['nonce'],
-                              'nc': max(auth['nc'], record['auth'].get('nc', 0))
-                              if auth['nonce'] == record['auth'].get('nonce') else auth['nc']}
-    _jar.update(session_id, change)
+        auth = record.get('auth') or {}
+        if auth.get('type') != 'http':
+            return
+        if header is not None:
+            if not recipes.learn(auth, header):
+                return
+            out['learned'] = True
+        out['answer'] = recipes.answer_ahead(auth, method, uri)
+        login.update(state=auth.get('state'), nonce=auth.get('nonce'), nc=auth.get('nc', 0))
+
+    if _jar.update(session_id, change) is None:
+        return False, None
+    return out['learned'], out['answer']
 
 
 def _keep_signed(session_id, cookies, headers, var):
@@ -1260,7 +1277,7 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
                 headers['Cookie'] = recipes.inject_cookie(headers['Cookie'], rules, creds)
         elif kind == 'http':
             uri = _device_uri(url, params)
-            answer = recipes.answer_ahead(login, request.method, uri)
+            _, answer = await run_in_threadpool(_answer_http, session_id, login, request.method, uri)
             if answer:
                 headers['Authorization'] = answer
     request_kwargs = {}
@@ -1289,15 +1306,23 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
         upstream = await send()
         if kind == 'http' and replayable and upstream.status_code == 401:
             # The device's challenge, answered; a second 401 to an answer is the
-            # login refused, unless it says only that the nonce went stale.
-            if recipes.learn(login, upstream.headers.get('WWW-Authenticate')):
+            # login refused, unless it says only that the nonce went stale. A
+            # challenge gateway-link cannot answer goes to the page as it came.
+            learned, answer = await run_in_threadpool(
+                _answer_http, session_id, login, request.method, uri,
+                upstream.headers.get('WWW-Authenticate'))
+            if learned and answer:
                 upstream.close()
-                headers['Authorization'] = recipes.answer_ahead(login, request.method, uri)
+                headers['Authorization'] = answer
                 upstream = await send()
                 again = upstream.headers.get('WWW-Authenticate')
-                if upstream.status_code == 401 and recipes.stale(again) and recipes.learn(login, again):
+                learned = False
+                if upstream.status_code == 401 and recipes.stale(again):
+                    learned, answer = await run_in_threadpool(
+                        _answer_http, session_id, login, request.method, uri, again)
+                if learned and answer:
                     upstream.close()
-                    headers['Authorization'] = recipes.answer_ahead(login, request.method, uri)
+                    headers['Authorization'] = answer
                     upstream = await send()
                 elif upstream.status_code == 401:
                     upstream.close()
@@ -1309,6 +1334,9 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
             try:
                 device = recipes.Device(_base_url(record['target']), record['target'].get('verify'))
                 cookies, signed_headers, var = await run_in_threadpool(recipes.sign_in_late, login, device)
+            except recipes.DeviceFailed:
+                # The device broke, not the login: the session and its login stay.
+                return _failure(request, 'device_failed')
             except recipes.LoginRefused:
                 await run_in_threadpool(_login_refused, session_id, who)
                 return _failure(request, 'login_refused', status=403)
@@ -1368,8 +1396,6 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
             state = auth.state()
             if state != record.get('auth'):
                 await run_in_threadpool(_keep_digest, session_id, state)
-        if kind == 'http' and login.get('state'):
-            await run_in_threadpool(_keep_http, session_id, login)
     if rewritten is not None:
         upstream.close()
         return _passed_on(upstream.status_code, headers, content=rewritten)
@@ -1509,12 +1535,10 @@ def _socket_headers(ws, record=None, path='/', query='', session_id=None):
         login = record.get('auth') or {}
         if login.get('type') == 'inject' and headers.get('Cookie'):
             headers['Cookie'] = recipes.inject_cookie(headers['Cookie'], login['rules'], login['creds'])
-        elif login.get('type') == 'http':
-            answer = recipes.answer_ahead(login, 'GET', path + (f'?{query}' if query else ''))
+        elif login.get('type') == 'http' and session_id:
+            _, answer = _answer_http(session_id, login, 'GET', path + (f'?{query}' if query else ''))
             if answer:
                 headers['Authorization'] = answer
-                if session_id:
-                    _keep_http(session_id, login)
     return headers
 
 

@@ -131,7 +131,10 @@ request as it is, answers the first 401's challenge (Digest when offered,
 else Basic) and sends the request again, then answers ahead on the requests
 after, the nonce count moved on. A second 401 to an answer is the login
 refused, unless it says only that the nonce is `stale`: the session ends
-with the `login_refused` page, and the device is not asked again. A web
+with the `login_refused` page, and the device is not asked again. A
+challenge gateway-link cannot answer (`qop="auth-int"` alone, an algorithm
+it lacks) goes to the page as it came. Requests sent at once each take their
+own nonce count, so a device that refuses a replay sees none. A web
 credential without a recipe is this recipe. Nothing is sent when the session
 opens but the recipe's `check`, if it has one. The recipe names `password`,
 and `username` if the device asks for one; it has no `expired`, `logout` or
@@ -188,6 +191,10 @@ its login only by answering 401. Nothing is sent when the session opens; the
 first 401 runs the recipe and sends the request again with its session, and
 the next 401 does the same. The login is kept sealed, for at most 15
 minutes. A refused sign-in ends the session with the `login_refused` page.
+
+A device that answers a sign-in step or a `check` with a 5xx broke; the
+login did not fail. The answer is 502 `device_failed`, the stored login is
+kept, and a lazy session stays open to try again on the next 401.
 
 ## Rotation
 

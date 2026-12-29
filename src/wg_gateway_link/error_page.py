@@ -38,6 +38,8 @@ CASES = {
                 f'The gateway or {PRODUCT} refused this request.', False),
     'unavailable': (409, 'Gateway unavailable',
                     'This gateway cannot be opened right now.', True),
+    'device_failed': (502, 'Device failed',
+                      'The device failed while signing in; its login is kept. Try again.', True),
     'login_refused': (403, 'Device login refused',
                       f'The device refused the login {PRODUCT} holds for it. Update it in '
                       f'{PRODUCT}, then open the device again.', False),

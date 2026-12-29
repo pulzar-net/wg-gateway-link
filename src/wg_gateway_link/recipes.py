@@ -65,7 +65,6 @@ KINDS = ('form', 'wasm', 'telnet', 'http', 'inject')
 SEALED = ('http', 'inject', 'lazy')
 MAX_RULES = 16
 # A des-ecb key: 8 printable ASCII characters, none of them : { or }.
-_DES_KEY = re.compile(r'[!-9;-z|~]{8}')
 # A cookie name, with * and ? as wildcards.
 _COOKIE_GLOB = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z?-]{1,128}")
 _IDENT = re.compile(r'[a-z_][a-z0-9_]{0,63}')
@@ -81,6 +80,24 @@ class RecipeError(ValueError):
 
 class LoginRefused(Exception):
     """The device did not take the credential."""
+
+
+class DeviceFailed(LoginRefused):
+    """The device broke (a 5xx) while signing in: not the login's fault, so
+    the login is kept. A LoginRefused for any caller that does not tell the
+    two apart (a rotation still rolls back)."""
+
+
+def des_key(k):
+    """A des-ecb key: 8 printable ASCII characters, none of them : { or }."""
+    return len(k) == 8 and all('!' <= c <= '~' and c not in ':{}' for c in k)
+
+
+def _not_taken(at, status):
+    """A status a step or check did not expect: the device broken, or the login refused."""
+    if status >= 500:
+        return DeviceFailed(f'{at}: status {status}: the device failed')
+    return LoginRefused(f'{at}: status {status}')
 
 
 # ── templates (login.rs: parse_expr, eval, render) ───────────────────────────
@@ -104,7 +121,7 @@ def _expr(s):
             return ('basic', u, p)
     if s.startswith('des-ecb:'):
         rest = s[len('des-ecb:'):]
-        if not _DES_KEY.fullmatch(rest[:8]) or rest[8:9] != ':':
+        if not des_key(rest[:8]) or rest[8:9] != ':':
             raise RecipeError('des-ecb takes an 8-character key: des-ecb:<key>:')
         return ('des', rest[:8], _expr(rest[9:]))
     for prefix, func in _FUNCS:
@@ -896,7 +913,7 @@ def _run_steps(steps, device, creds, secrets, var, where='step', plain=False):
         response, text, new = _send(device, s.get('method', 'GET'), path, headers, body)
         expect = s.get('expect') or {}
         if not _status_ok(expect.get('status'), response.status_code):
-            raise LoginRefused(f'{at}: status {response.status_code}')
+            raise _not_taken(at, response.status_code)
         if expect.get('cookie') and not any(c['name'] == expect['cookie'] for c in device.cookies):
             raise LoginRefused(f'{at}: no cookie {expect["cookie"]}')
         change = where.startswith('rotate')
@@ -1143,6 +1160,8 @@ def sign_in(credential, device, scheme, port, lazy=False):
             if probe is not None:
                 device.deadline = time.monotonic() + LOGIN_SECONDS
                 response = http_request(device, auth, probe.get('method', 'GET'), probe['path'])
+                if response.status_code >= 500:
+                    raise _not_taken('check', response.status_code)
                 if response.status_code in (401, 403) or not _status_ok(probe.get('status'),
                                                                         response.status_code):
                     raise LoginRefused(f'check: status {response.status_code}: the login does not work')
@@ -1218,6 +1237,8 @@ def _session(chosen, device, creds, secrets):
             response, _, _ = device.request(probe.get('method', 'GET'), probe['path'], headers=sent)
         finally:
             device.cookies = saved
+        if response.status_code >= 500:
+            raise _not_taken('check', response.status_code)
         if not _status_ok(probe.get('status'), response.status_code):
             raise LoginRefused(f'check: status {response.status_code}: the session does not work')
     logout = chosen.recipe.get('logout')
@@ -1507,11 +1528,14 @@ def http_request(device, auth, method, path):
 
 def learn(auth, header):
     """Take a device's challenge into an http session's `auth`; whether it is
-    one gateway-link answers."""
+    one gateway-link can answer (not qop auth-int alone, not an algorithm it
+    lacks). answer_ahead starts the nonce count again on a new nonce, and
+    goes on counting on one another request learned first."""
     state = challenge(header)
-    if state is None:
+    if state is None or challenge_answer(state, 'GET', '/', auth.get('username', ''),
+                                         auth.get('password', ''), 1, '0') is None:
         return False
-    auth['state'], auth['nonce'], auth['nc'] = state, None, 0
+    auth['state'] = state
     return True
 
 

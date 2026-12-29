@@ -11,6 +11,7 @@ Pinned:
   - each login type against a stand-in device (data/login_transcripts.json):
     the requests the device is sent, one by one, are the ones it was sent
     before gateway-link signed in for it;
+  - requests sent at once each take their own Digest nonce count;
   - a session that keeps the login is sealed and short.
 
     python tests/test_device_logins.py
@@ -21,6 +22,7 @@ import hashlib
 import json
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -103,13 +105,29 @@ class Device(BaseHTTPRequestHandler):
         kind = self.server.kind
         if kind == 'session':
             if self.path == '/api/v1/session':
-                if json.loads(body or b'{}') == {'password': PASSWORD}:
+                sent = json.loads(body or b'{}')
+                if sent == {'password': PASSWORD}:
                     return self._send(200, headers=[('Set-Cookie', 'ardu_session=tok1; HttpOnly')])
-                return self._send(401)
+                return self._send(503 if sent == {'password': 'device-breaks'} else 401)
             if 'ardu_session=tok1' in (self.headers.get('Cookie') or '') \
                     or self.headers.get('X-Device-Assertion') == 'good':
                 return self._send(200, b'{"ok": true}')
             return self._send(401)
+        if kind == 'digest-int':
+            return self._send(401, headers=[(
+                'WWW-Authenticate', f'Digest realm="cam", nonce="{NONCES[0]}", qop="auth-int"')])
+        if kind == 'digest-replay':
+            # A camera that refuses a nonce count it has seen: a replay.
+            good, nonce = self._digest_ok()
+            count = re.search(r'nc=(\w+)', self.headers.get('Authorization') or '')
+            with self.server.lock:
+                fresh = count is not None and count[1] not in self.server.counts
+                if fresh:
+                    self.server.counts.add(count[1])
+            if good and fresh:
+                return self._send(200, b'live view')
+            return self._send(401, headers=[(
+                'WWW-Authenticate', f'Digest realm="cam", nonce="{NONCES[0]}", qop="auth"')])
         if kind in ('digest', 'digest-stale'):
             good, nonce = self._digest_ok()
             current = NONCES[self.server.rotated]
@@ -140,9 +158,10 @@ class Device(BaseHTTPRequestHandler):
 
 
 DEVICES = {}
-for name in ('session', 'digest', 'digest-stale', 'basic', 'inject'):
+for name in ('session', 'digest', 'digest-stale', 'digest-int', 'digest-replay', 'basic', 'inject'):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Device)
     server.kind, server.seen, server.rotated = name, [], 0
+    server.lock, server.counts = threading.Lock(), set()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     DEVICES[name] = server
 
@@ -260,6 +279,22 @@ def run(scenario):
 def test_each_login_type_sends_the_device_what_it_was_sent_before():
     for scenario in TRANSCRIPTS['scenarios']:
         run(scenario)
+
+
+def test_requests_sent_at_once_never_share_a_nonce_count():
+    device = DEVICES['digest-replay']
+    target, headers = where(device)
+    opened = client.post('/gateways/g1/ui-sessions', json={
+        **target, 'credential': {'kind': 'web', 'username': 'admin', 'secret': PASSWORD}})
+    assert opened.status_code == 200, opened.text
+    sent = {**headers, 'X-Gateway-Session': opened.json()['sessionId']}
+    assert client.get('/gateways/g1/ui/first', headers=sent).status_code == 200
+    with ThreadPoolExecutor(6) as pool:
+        answers = list(pool.map(lambda i: client.get(f'/gateways/g1/ui/live/{i}', headers=sent),
+                                range(6)))
+    assert [a.status_code for a in answers] == [200] * 6, [a.status_code for a in answers]
+    counts = [s['auth'] for s in device.seen if s.get('auth')]
+    assert len(counts) == 7 and len(set(counts)) == 7, counts
 
 
 def test_a_session_that_keeps_the_login_is_sealed_and_short():

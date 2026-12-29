@@ -1,5 +1,5 @@
 {
- "about": "The requests a device is sent for each login type, as the platform's own device proxy sent them before gateway-link signed in: tests/test_device_logins.py replays `browser` through gateway-link against stand-in devices and holds what each device was sent to `sent`. A credential's secret is `password` unless it says otherwise. `auth`: none, `basic`, or `digest <nonce count>`; `assertion`: the caller's own header, which the session device takes when it is `good`.",
+ "about": "The requests a device is sent for each login type, as the platform's own device proxy sent them before gateway-link signed in, but where a scenario's `about` says otherwise: tests/test_device_logins.py replays `browser` through gateway-link against stand-in devices and holds what each device was sent to `sent`. A credential's secret is `password` unless it says otherwise. `auth`: none, `basic`, or `digest <nonce count>`; `assertion`: the caller's own header, which the session device takes when it is `good`.",
  "password": "aB3dE5gH7jK9mN2p",
  "scenarios": [
   {
@@ -68,7 +68,7 @@
   },
   {
    "name": "json-session-lazy",
-   "about": "The same device given the caller's own header: no login until it answers 401.",
+   "about": "The same device given the caller's own header: no login until it answers 401. The earlier proxy also sent the caller's header on the login POST; the device's login ignores it, and gateway-link sends the recipe's request only.",
    "device": "session",
    "lazy": true,
    "credential": {
@@ -548,6 +548,156 @@
      "method": "POST",
      "path": "/getUserConfig",
      "body": "<soap:Envelope><soap:Header>\t<userid>52851dbd7918bbae</userid>\t<passwd>e310434961ebdea02301394e91327ab5</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>"
+    }
+   ]
+  },
+  {
+   "name": "json-session-device-fails",
+   "about": "The device answers the login with a 503: the device failed, not the login, which is kept (502, not login_refused).",
+   "device": "session",
+   "credential": {
+    "kind": "web",
+    "username": "",
+    "secret": "device-breaks",
+    "recipeDocument": {
+     "id": "session",
+     "credentials": [
+      "password"
+     ],
+     "form": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/api/v1/session",
+        "headers": {
+         "Content-Type": "application/json"
+        },
+        "body": "{\"password\": \"{{json:credential.password}}\"}",
+        "expect": {
+         "status": [
+          200,
+          204
+         ],
+         "cookie": "ardu_session"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "opened": 502,
+   "browser": [],
+   "sent": [
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"device-breaks\"}",
+     "contentType": "application/json"
+    }
+   ]
+  },
+  {
+   "name": "json-session-lazy-device-fails",
+   "about": "A lazy session whose device breaks on the login: each 401 tries once more, the page gets 502, and the session stays.",
+   "device": "session",
+   "lazy": true,
+   "credential": {
+    "kind": "web",
+    "username": "",
+    "secret": "device-breaks",
+    "recipeDocument": {
+     "id": "session",
+     "credentials": [
+      "password"
+     ],
+     "form": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/api/v1/session",
+        "headers": {
+         "Content-Type": "application/json"
+        },
+        "body": "{\"password\": \"{{json:credential.password}}\"}",
+        "expect": {
+         "status": [
+          200,
+          204
+         ],
+         "cookie": "ardu_session"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "status": 502,
+     "assertion": "stale"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "status": 502,
+     "assertion": "stale"
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "assertion": "stale"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"device-breaks\"}",
+     "contentType": "application/json"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "assertion": "stale"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"device-breaks\"}",
+     "contentType": "application/json"
+    }
+   ]
+  },
+  {
+   "name": "digest-auth-int",
+   "about": "A challenge gateway-link cannot answer (qop auth-int alone): the 401 goes to the page as it came, and the session stays.",
+   "device": "digest-int",
+   "credential": {
+    "kind": "web",
+    "username": "admin"
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/",
+     "status": 401
+    },
+    {
+     "method": "GET",
+     "path": "/",
+     "status": 401
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/"
+    },
+    {
+     "method": "GET",
+     "path": "/"
     }
    ]
   }
