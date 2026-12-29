@@ -1,14 +1,14 @@
 # SOCKS5 per site
 
-A cloud service that talks plain TCP to devices in many homes (a controller's
-own protocols, MQTT, SSH, HTTPS) cannot route there: every home is
-192.168.1.x. A SOCKS5 grant picks the home instead. Its connections leave
-from that home's box.
+A cloud service that talks plain TCP to devices at many sites (MQTT, SSH,
+HTTPS, a device's own protocol) cannot route there: every site is
+192.168.1.x. A SOCKS5 grant picks the site instead. Its connections leave
+from that site's gateway.
 
 ```
 caller ── POST /gateways/{id}/socks ──────────> grant: username, password, host, port
 client ── SOCKS5 CONNECT 192.168.1.20:443 ────> gateway-link
-       ── SSH direct-tcpip over the tunnel ───> the box ──> 192.168.1.20:443
+       ── SSH direct-tcpip over the tunnel ───> the gateway ──> 192.168.1.20:443
 ```
 
 ## A grant
@@ -23,8 +23,8 @@ POST /gateways/{id}/socks
 }
 ```
 
-- The caller authenticates with its OIDC token, as on every route. The box
-  target (`mgmtHost` and the SSH fields) passes the reach guard, and the box
+- The caller authenticates with its OIDC token, as on every route. The gateway
+  target (`mgmtHost` and the SSH fields) passes the reach guard, and the gateway
   is signed in to over SSH right away. A credential block, if there is one,
   is used for that sign-in and then dropped.
 - `allow` is the site's scanned LAN, or the devices you allow explicitly.
@@ -44,16 +44,16 @@ ended with `DELETE /gateways/{id}/socks/{grantId}`.
 - Only CONNECT, and only to literal addresses: a name would let DNS pick the
   target after the check. Never loopback, link-local or multicast. No UDP.
 - At most `maxConnections` at once per grant.
-- It is carried as an SSH `direct-tcpip` channel from the box. The box's
+- It is carried as an SSH `direct-tcpip` channel from the gateway. The gateway's
   sshd must allow TCP forwarding (OpenSSH `AllowTcpForwarding`; dropbear
   allows it unless started with `-j`). gateway-link itself never dials a
   SOCKS target.
-- If the box's SSH connection drops, the grant stops working. Ask for a new
+- If the gateway's SSH connection drops, the grant stops working. Ask for a new
   one.
 
 ## Audit
 
-- `socks.grant`: the site, the box, the allow list, the caller and the TTL.
+- `socks.grant`: the site, the gateway (`box`), the allow list, the caller and the TTL.
 - `socks.connect`: the site, the target, the caller, and a `result` of `ok`,
   `refused` or `error`.
 - `socks.close`: bytes each way and the duration.

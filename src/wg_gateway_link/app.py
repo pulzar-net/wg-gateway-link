@@ -770,9 +770,9 @@ class SocksIn(Credentialed):
 
 @guarded.post('/gateways/{gateway_id}/socks', dependencies=[Depends(_socks_only)])
 def open_socks(gateway_id: str, body: SocksIn, request: Request):
-    """A SOCKS5 credential for this site's LAN, through its box (socks.py).
+    """A SOCKS5 credential for this site's LAN, through its gateway (socks.py).
 
-    The box is signed in to now, over SSH, and the connection kept for the
+    The gateway is signed in to now, over SSH, and the connection kept for the
     grant's life; the credential block is used for that and dropped.
     """
     raw = body.model_dump()
@@ -1414,7 +1414,7 @@ def ui_socket(ws, gateway_id, path=''):
         if record is None:
             ws.close(reason=1008, message='Session ended')
             return
-        # The whole target, as the proxy holds it: LAN devices behind one box
+        # The whole target, as the proxy holds it: LAN devices behind one gateway
         # share its address and differ by port.
         if record.get('gatewayId') != gateway_id or record.get('target') != _jar_target(target, port):
             ws.close(reason=1008, message='This session is for another device')

@@ -1,15 +1,15 @@
-"""SOCKS5 to one site's LAN, through that site's box.
+"""SOCKS5 to one site's LAN, through that site's gateway.
 
-A cloud service that speaks plain TCP to devices in a home (a controller's
-own protocols, MQTT, SSH, HTTPS) cannot be routed there: every home is
+A cloud service that speaks plain TCP to devices at a site (MQTT, SSH,
+HTTPS, a device's own protocol) cannot be routed there: every site is
 192.168.1.x. A grant names the site instead. The caller (OIDC-authenticated,
-as on every route) asks for one with the box's target and the LAN addresses
+as on every route) asks for one with the gateway's target and the LAN addresses
 the connection may reach; it gets a SOCKS5 username and password that work
 for that site alone, until the grant ends.
 
     caller ── POST /gateways/{id}/socks ──> grant: username, password, port
     client ── SOCKS5 CONNECT 192.168.1.20:443 (that username) ──> this pod
-           ── SSH direct-tcpip, over the tunnel, from the box ──> the device
+           ── SSH direct-tcpip, over the tunnel, from the gateway ──> the device
 
 A SOCKS5 password is at most 255 bytes, too short for an access token, so the
 token buys a grant and the grant's credential opens connections: 32 random
@@ -69,7 +69,7 @@ def _never(address):
 
 
 def _ours():
-    """Ranges a site's box must never be asked to dial: the gateways' own
+    """Ranges a site's gateway must never be asked to dial: the gateways' own
     tunnel addresses (other sites), the cluster, and the hub."""
     ranges = list(reach._ALLOWED) + list(reach._CLUSTER)
     if reach.HUB_ADDRESS:
@@ -108,7 +108,7 @@ def parse_allow(entries):
 
 
 class Grant:
-    """One site's SOCKS5 credential and the SSH connection to its box."""
+    """One site's SOCKS5 credential and the SSH connection to its gateway."""
 
     def __init__(self, gateway_id, caller, box, allow, ttl, limit, context, client):
         self.id = _USER + secrets.token_hex(12)
@@ -144,7 +144,7 @@ class Grant:
         raise Refused(f'{address}:{port} is not on this grant.')
 
     def open(self, address, port):
-        """A direct-tcpip channel from the box to address:port."""
+        """A direct-tcpip channel from the gateway to address:port."""
         with self._lock:
             if self.closed:
                 raise Refused('The grant has ended.')
@@ -154,7 +154,7 @@ class Grant:
         try:
             transport = self.client.get_transport()
             if transport is None or not transport.is_active():
-                raise Refused("The box's connection has dropped; ask for a new grant.")
+                raise Refused("The gateway's connection has dropped; ask for a new grant.")
             channel = transport.open_channel('direct-tcpip', (str(address), port),
                                              ('127.0.0.1', 0), timeout=DIAL_SECONDS)
         except BaseException:
