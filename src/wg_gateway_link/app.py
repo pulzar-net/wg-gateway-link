@@ -877,6 +877,9 @@ class UiSessionIn(GatewayTarget):
     label: Any = None
     idleSeconds: Any = None
     ttlSeconds: Any = None
+    # Sign in only once the device answers 401 (a form recipe's device that
+    # takes the caller's own header first).
+    lazy: Any = None
 
 
 def _seconds(value, low, high):
@@ -910,6 +913,8 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
     if label is not None and not (isinstance(label, str)
                                   and re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}', label)):
         return JSON({'error': 'A label is 1 to 64 of A-Z a-z 0-9 _ . : -.'}, status_code=400)
+    if raw.get('lazy') not in (None, True, False):
+        return JSON({'error': 'lazy is true or false.'}, status_code=400)
     credential = credentials.parse(raw.get('credential'), allowed=credentials.HTTP_KINDS,
                                    context=raw.get('audit'), gateway_id=gateway_id, label=label)
     if credential is None:
@@ -921,7 +926,7 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
     try:
         device = recipes.Device(_base_url(where), where['verify'])
         signed = await run_in_threadpool(recipes.sign_in, credential, device, where['scheme'],
-                                         where['port'])
+                                         where['port'], bool(raw.get('lazy')))
     except recipes.LoginRefused as e:
         credential.report('refused', detail=str(e))
         return _failure(request, 'login_refused', status=403)
@@ -945,9 +950,10 @@ async def open_ui_session(gateway_id: str, body: UiSessionIn, request: Request):
               'context': credential.context,
               'person': grant.get('sub'), 'tenant': grant.get('tenant'), 'sid': grant.get('sid'),
               'issuer': grant.get('iss')}
-    # Basic and digest keep the device's credential sealed in the record, as
-    # the device wants it on every request: such a session is kept short.
-    sealed = credential.kind in ('basic', 'digest')
+    # Basic, digest, an http or inject recipe and a lazy sign-in keep the
+    # device's login sealed in the record, as the device wants it on every
+    # request or may ask for it later: such a session is kept short.
+    sealed = credential.kind in ('basic', 'digest') or (signed.auth or {}).get('type') in recipes.SEALED
     if sealed:
         ttl = min(ttl or jars.SEALED_TTL, jars.SEALED_TTL)
         idle = min(idle or jars.DEFAULT_IDLE, ttl)
@@ -1045,7 +1051,7 @@ async def rotate_credential(gateway_id: str, body: RotateIn, request: Request):
     port = _ui_port(target)
     if not port:
         return _failure(request, 'unavailable', 'Gateway has no web UI', 404)
-    credential = credentials.parse(raw.get('credential'), allowed=('form',),
+    credential = credentials.parse(raw.get('credential'), allowed=('form', 'web'),
                                    context=raw.get('audit'), gateway_id=gateway_id, use='rotate')
     if credential is None:
         return JSON({'error': 'A credential is required.'}, status_code=400)
@@ -1127,6 +1133,58 @@ def _keep_digest(session_id, state):
     _jar.update(session_id, change)
 
 
+def _keep_http(session_id, auth):
+    """An http session's challenge and nonce count, as this request left them."""
+    def change(record):
+        if (record.get('auth') or {}).get('type') == 'http':
+            record['auth'] = {**record['auth'], 'state': auth['state'], 'nonce': auth['nonce'],
+                              'nc': max(auth['nc'], record['auth'].get('nc', 0))
+                              if auth['nonce'] == record['auth'].get('nonce') else auth['nc']}
+    _jar.update(session_id, change)
+
+
+def _keep_signed(session_id, cookies, headers, var):
+    """A lazy session's sign-in, done on the device's 401."""
+    def change(record):
+        record.update(cookies=cookies, headers=headers, var=var)
+    _jar.update(session_id, change)
+
+
+def _login_refused(session_id, who):
+    """The device turned the session's login down: the session ends, and the
+    login is not tried again on every request."""
+    record = _jar.delete(session_id)
+    if record is not None:
+        audit.emit('session.close', gatewayId=record.get('gatewayId'), caller=who,
+                   person=record.get('person'), tenant=record.get('tenant'),
+                   session=audit.session_tag(session_id), reason='refused', signedOut=False,
+                   context=record.get('context') or None)
+
+
+def _device_uri(url, params):
+    """The request target as the device sees it, which a Digest answer signs."""
+    return requests.Request('GET', url, params=params).prepare().path_url
+
+
+async def _held_body(request, body):
+    """The body as bytes, when it is small enough to keep: one an inject login
+    rewrites, or a request sent again after a 401. Else as it was, once."""
+    if body is None or isinstance(body, bytes):
+        return body, True
+    if len(body) > recipes.MAX_BODY:
+        return body, False
+    return (await request.body()) or None, True
+
+
+def _short_body(upstream):
+    """A whole answer of at most 64 bytes, not encoded, or None."""
+    length = upstream.headers.get('Content-Length') or ''
+    if upstream.status_code != 200 or not length.isdigit() or int(length) > 64 \
+            or upstream.headers.get('Content-Encoding'):
+        return None
+    return upstream.raw.read(decode_content=False) or b''
+
+
 # The console's root (/ui/) and every path under it: `path` may be empty.
 @guarded.api_route('/gateways/{gateway_id}/ui/{path:path}',
                    methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
@@ -1175,7 +1233,11 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
         target['mgmt_ui_verify'] if target['mgmt_ui_scheme'] == 'https' else None,
         pooled=_ui_session)
     headers = _device_headers(request)
+    params = request.query_params.multi_items()
     auth = None
+    login = (record or {}).get('auth') or {}
+    kind = login.get('type')
+    replayable = False
     if record is not None:
         headers.pop('Authorization', None)
         added = recipes.session_headers(record, '/' + path)
@@ -1186,17 +1248,33 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
             added['Cookie'] = '; '.join([added['Cookie'], *[c.strip() for c in kept]])
         headers.update(added)
         auth = recipes.digest_for(record)
+        if kind in ('inject', 'http', 'lazy'):
+            body, replayable = await _held_body(request, body)
+        if kind == 'inject':
+            # The page signed in with stand-ins: the login goes in here.
+            rules, creds = login['rules'], login['creds']
+            if replayable:
+                body = recipes.inject_body(body, rules, creds)
+            params = recipes.inject_query('/' + path, params, rules, creds)
+            if headers.get('Cookie'):
+                headers['Cookie'] = recipes.inject_cookie(headers['Cookie'], rules, creds)
+        elif kind == 'http':
+            uri = _device_uri(url, params)
+            answer = recipes.answer_ahead(login, request.method, uri)
+            if answer:
+                headers['Authorization'] = answer
     request_kwargs = {}
     if not target['model']:
         session, headers['Connection'] = None, 'close'
     if auth is not None:
         request_kwargs['auth'] = auth
-    try:
-        upstream = await run_in_threadpool(
+
+    def send():
+        return run_in_threadpool(
             session.request if session is not None else _one_shot,
             request.method,
             url,
-            params=request.query_params.multi_items(),
+            params=params,
             data=body,
             headers=headers,
             timeout=(_UPLOAD_WRITE_TIMEOUT, _UPLOAD_READ_TIMEOUT) if body is not None else 20,
@@ -1205,6 +1283,41 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
             verify=verify,
             **request_kwargs,
         )
+
+    who = getattr(request.state, 'caller', None)
+    try:
+        upstream = await send()
+        if kind == 'http' and replayable and upstream.status_code == 401:
+            # The device's challenge, answered; a second 401 to an answer is the
+            # login refused, unless it says only that the nonce went stale.
+            if recipes.learn(login, upstream.headers.get('WWW-Authenticate')):
+                upstream.close()
+                headers['Authorization'] = recipes.answer_ahead(login, request.method, uri)
+                upstream = await send()
+                again = upstream.headers.get('WWW-Authenticate')
+                if upstream.status_code == 401 and recipes.stale(again) and recipes.learn(login, again):
+                    upstream.close()
+                    headers['Authorization'] = recipes.answer_ahead(login, request.method, uri)
+                    upstream = await send()
+                elif upstream.status_code == 401:
+                    upstream.close()
+                    await run_in_threadpool(_login_refused, session_id, who)
+                    return _failure(request, 'login_refused', status=403)
+        elif kind == 'lazy' and replayable and upstream.status_code == 401:
+            # The device wants its own login after all: sign in, then again.
+            upstream.close()
+            try:
+                device = recipes.Device(_base_url(record['target']), record['target'].get('verify'))
+                cookies, signed_headers, var = await run_in_threadpool(recipes.sign_in_late, login, device)
+            except recipes.LoginRefused:
+                await run_in_threadpool(_login_refused, session_id, who)
+                return _failure(request, 'login_refused', status=403)
+            except (recipes.RecipeError, device_http.NoConsoleCA) as e:
+                return _failure(request, 'unavailable', str(e), 502)
+            await run_in_threadpool(_keep_signed, session_id, cookies, signed_headers, var)
+            record = {**record, 'cookies': cookies, 'headers': signed_headers}
+            headers.update(recipes.session_headers(record, '/' + path))
+            upstream = await send()
     except requests.RequestException as e:
         # Not the message: requests puts the query string in it.
         log.warning('proxy to %s:%s/%s failed: %s', target['mgmt_host'], port,
@@ -1232,6 +1345,20 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
     headers = [
         (k, v) for k, v in upstream.raw.headers.items() if k.lower() not in _RESPONSE_DROP
     ]
+    rewritten = None
+    if kind == 'inject' and login['rules'].get('refused'):
+        short = await run_in_threadpool(_short_body, upstream)
+        if short is not None:
+            if recipes.inject_refused(login['rules'], short):
+                await run_in_threadpool(_login_refused, session_id, who)
+                return _failure(request, 'login_refused', status=403)
+            rewritten = short
+    if (kind == 'inject' and rewritten is None and upstream.status_code == 200
+            and not upstream.headers.get('Content-Encoding')
+            and recipes.answers_on('/' + path, login['rules'])):
+        whole = await run_in_threadpool(upstream.raw.read, decode_content=False)
+        rewritten = recipes.inject_answer('/' + path, whole or b'', login['rules'], login['creds'])
+        headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
     if record is not None:
         set_cookies = [v for k, v in headers if k.lower() == 'set-cookie']
         headers = [(k, v) for k, v in headers if k.lower() != 'set-cookie']
@@ -1241,6 +1368,11 @@ async def ui_proxy(gateway_id: str, path: str, request: Request):
             state = auth.state()
             if state != record.get('auth'):
                 await run_in_threadpool(_keep_digest, session_id, state)
+        if kind == 'http' and login.get('state'):
+            await run_in_threadpool(_keep_http, session_id, login)
+    if rewritten is not None:
+        upstream.close()
+        return _passed_on(upstream.status_code, headers, content=rewritten)
     # A page that says nothing about caching is checked on every load, so an
     # upgraded console does not load an old page pointing at assets gone.
     if ((upstream.headers.get('Content-Type') or '').startswith('text/html')
@@ -1369,11 +1501,20 @@ def device_socket(target, port, path, query):
     return f"{scheme}://{target['mgmt_host']}:{port}/{path}" + (f'?{query}' if query else '')
 
 
-def _socket_headers(ws, record=None, path='/'):
+def _socket_headers(ws, record=None, path='/', query='', session_id=None):
     headers = {k: v for k, v in _device_headers(ws).items() if k.lower() not in _SOCKET_OWN}
     if record is not None:
         headers.pop('Authorization', None)
         headers.update(recipes.session_headers(record, path))
+        login = record.get('auth') or {}
+        if login.get('type') == 'inject' and headers.get('Cookie'):
+            headers['Cookie'] = recipes.inject_cookie(headers['Cookie'], login['rules'], login['creds'])
+        elif login.get('type') == 'http':
+            answer = recipes.answer_ahead(login, 'GET', path + (f'?{query}' if query else ''))
+            if answer:
+                headers['Authorization'] = answer
+                if session_id:
+                    _keep_http(session_id, login)
     return headers
 
 
@@ -1427,8 +1568,9 @@ def ui_socket(ws, gateway_id, path=''):
         return
     url = device_socket(target, port, path, ws.query_string)
     try:
-        device = simple_websocket.Client.connect(url, headers=_socket_headers(ws, record, '/' + path),
-                                                 ssl_context=tls or _insecure_tls())
+        device = simple_websocket.Client.connect(
+            url, headers=_socket_headers(ws, record, '/' + path, ws.query_string, session_id),
+            ssl_context=tls or _insecure_tls())
     except Exception as e:                      # noqa: BLE001
         log.warning('socket to %s:%s failed: %s', target['mgmt_host'], port, type(e).__name__)
         ws.close(reason=1011, message='No answer from the device')

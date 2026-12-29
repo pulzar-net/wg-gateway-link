@@ -303,11 +303,15 @@ paths:
       operationId: openUiSession
       summary: Sign in to a device's web UI and keep the session here
       description: >
-        Signs in with the credential (basic, digest, or a form recipe), drops
-        it, and keeps the device's cookies and auth in the sealed session
-        store for idleSeconds idle and ttlSeconds in all. Proxied requests
-        that carry the session get them added; the device's Set-Cookie never
-        reaches the browser.
+        Signs in with the credential (basic, digest, or a form or wasm
+        recipe), drops it, and keeps the device's cookies and auth in the
+        sealed session store for idleSeconds idle and ttlSeconds in all.
+        Proxied requests that carry the session get them added; the device's
+        Set-Cookie never reaches the browser. An http or inject recipe, or
+        lazy, sends nothing now: the login is kept sealed for at most 15
+        minutes, and used on each request (the challenge answered, the login
+        put into the request) or on the device's first 401. A login the
+        device turns down there ends the session with the login_refused page.
       requestBody:
         required: true
         content:

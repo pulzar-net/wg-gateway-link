@@ -6,12 +6,14 @@ one stored credential it names (docs/openbao.md), uses that once, drops it,
 and never logs or returns it. What it keeps is the
 device's answer: cookies, a token a recipe captured.
 
-The exception is HTTP basic and digest: the device asks for them on every
-request, so the header (basic) or the username and password (digest) stay in
-the sealed session record until the session ends, and are gone with it. Such
-a session lives at most SESSION_SEALED_TTL_SECONDS (15 minutes by default),
-and its `session.open` event says `sealedCredential: true`. Use a form recipe
-where the device offers a session cookie.
+The exceptions are HTTP basic and digest, an http or inject recipe, and a
+`lazy` sign-in: the device asks for the login on every request, or may ask
+for it later, so it stays in the sealed session record until the session
+ends, and is gone with it. Such a session lives at most
+SESSION_SEALED_TTL_SECONDS (15 minutes by default), and its `session.open`
+event says `sealedCredential: true`; the caller opens a new one, with a new
+grant, when it ends. Use a form recipe where the device offers a session
+cookie.
 
 ## The credential block
 
@@ -29,7 +31,8 @@ where the device offers a session cookie.
 |---|---|---|
 | `basic` | `ui-sessions` | `Authorization: Basic`, added to each request in the session. |
 | `digest` | `ui-sessions` | HTTP Digest, primed with the last nonce so a request does not pay a 401 first. |
-| `form` | `ui-sessions` | A recipe, or the plain form login. |
+| `form` | `ui-sessions` | A form or wasm recipe, or the plain form login. |
+| `web` | `ui-sessions` | A device web login, used as its recipe says: form, wasm, http or inject. With no recipe, whichever of Basic and Digest the device asks for. |
 | `ssh-key` | shells, status, restart, exec | A private key (Ed25519, ECDSA or RSA, OpenSSH or PEM). |
 | `ssh-password` | the same | Offered only after every key, and on keyboard-interactive. |
 | `telnet` | `lan-telnet` | Typed on the login and password prompts, once each (a telnet recipe may name them). |
