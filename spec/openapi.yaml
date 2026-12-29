@@ -5,7 +5,7 @@ info:
   summary: What a decision service calls on gateway-link to reach the devices behind its WireGuard hub.
   description: |
     gateway-link decides nothing and keeps no inventory. A decision service
-    (a console, a dealer portal) decides who may open what, then calls this
+    (a console, an operator portal) decides who may open what, then calls this
     API with the connection details for that one request.
 
     **Authentication** is an OIDC client-credentials access token in

@@ -156,7 +156,7 @@ logging.getLogger().addHandler(Lines(logging.DEBUG))
 def grant(**overrides):
     now = int(time.time())
     claims = {'iss': 'https://product.example', 'aud': 'wg-gateway-link', 'sub': 'person-7',
-              'iat': now, 'exp': now + 90, 'jti': uuid.uuid4().hex, 'tenant': 'dealer-17',
+              'iat': now, 'exp': now + 90, 'jti': uuid.uuid4().hex, 'tenant': 'org-17',
               'credential': 'hub-admin', 'device': 'g1', 'sid': 's-1', 'use': 'rotate', **overrides}
     return jwt.encode(claims, KEY, algorithm='RS256')
 
@@ -171,7 +171,7 @@ def rotate(recipe=RECIPE, **block):
 
 def reset(mode='ok'):
     DEVICE.update(password='old-pass-1234', mode=mode, sessions=set(), logouts=0)
-    KV['dealer-17/hub-admin'] = [{'kind': 'form', 'secret': 'old-pass-1234', 'username': 'admin'}]
+    KV['org-17/hub-admin'] = [{'kind': 'form', 'secret': 'old-pass-1234', 'username': 'admin'}]
 
 
 def check(name, ok, detail=''):
@@ -223,7 +223,7 @@ def main():
     check_validation()
     reset()
     answer = rotate()
-    versions = KV['dealer-17/hub-admin']
+    versions = KV['org-17/hub-admin']
     check('a rotation is stored, set and proved', answer.status_code == 200 and answer.json()['rotated'],
           answer.text)
     new = versions[-1]['secret']
@@ -239,7 +239,7 @@ def main():
           and events[-1]['context'] == {'ticket': 'T-9'}, events)
 
     reset()
-    KV['dealer-17/hub-admin'].append(dict(KV['dealer-17/hub-admin'][0]))
+    KV['org-17/hub-admin'].append(dict(KV['org-17/hub-admin'][0]))
 
     def racing(grant_, claims, keep_for_writes=False):
         made = fake_redeem(grant_, claims, keep_for_writes)
@@ -254,7 +254,7 @@ def main():
 
     reset('refuse')
     answer = rotate()
-    versions = KV['dealer-17/hub-admin']
+    versions = KV['org-17/hub-admin']
     check('a device that refuses keeps the old password', answer.status_code == 409
           and DEVICE['password'] == 'old-pass-1234', answer.text)
     check('...and so does OpenBao, written back', versions[-1]['secret'] == 'old-pass-1234'
@@ -263,20 +263,20 @@ def main():
     reset('changed-badly')
     answer = rotate()
     check('a device that changes it but answers badly is proved and kept',
-          answer.status_code == 200 and KV['dealer-17/hub-admin'][-1]['secret'] == DEVICE['password']
+          answer.status_code == 200 and KV['org-17/hub-admin'][-1]['secret'] == DEVICE['password']
           != 'old-pass-1234', answer.text)
 
     reset()
     DEVICE['password'] = 'something-else'
     answer = rotate()
     check('a current password the device refuses changes nothing', answer.status_code == 409
-          and KV['dealer-17/hub-admin'][-1]['secret'] == 'old-pass-1234'
+          and KV['org-17/hub-admin'][-1]['secret'] == 'old-pass-1234'
           and DEVICE['password'] == 'something-else', answer.text)
 
     reset()
     plain = {k: v for k, v in RECIPE.items() if k != 'rotate'}
     check('no rotate steps: nothing happens', rotate(plain).status_code == 422
-          and len(KV['dealer-17/hub-admin']) == 1)
+          and len(KV['org-17/hub-admin']) == 1)
     inline = client.post('/gateways/g1/credentials/rotate', json={
         'mgmtHost': '127.0.0.1', 'mgmtUiPort': PORT, 'mgmtUiScheme': 'http', 'model': 'openwrt',
         'credential': {'kind': 'form', 'username': 'admin', 'secret': 'old-pass-1234',
@@ -291,7 +291,7 @@ def main():
     reset()
     unchecked = {k: v for k, v in RECIPE.items() if k != 'check'}
     check('a recipe that rotates needs a check', rotate(unchecked).status_code == 422
-          and len(KV['dealer-17/hub-admin']) == 1)
+          and len(KV['org-17/hub-admin']) == 1)
 
     reset()
     real_device = recipes.Device
@@ -305,7 +305,7 @@ def main():
     finally:
         recipes.Device = real_device
     check('a gateway unreachable before the write changes nothing', answer.status_code == 409
-          and len(KV['dealer-17/hub-admin']) == 1 and DEVICE['password'] == 'old-pass-1234',
+          and len(KV['org-17/hub-admin']) == 1 and DEVICE['password'] == 'old-pass-1234',
           answer.text)
 
     reset()
@@ -322,7 +322,7 @@ def main():
         answer = rotate()
     finally:
         recipes._run_steps = real_steps
-    versions = KV['dealer-17/hub-admin']
+    versions = KV['org-17/hub-admin']
     check('an unexpected error after the write rolls back to the password that works',
           answer.status_code == 409 and versions[-1]['secret'] == 'old-pass-1234'
           and DEVICE['password'] == 'old-pass-1234', (answer.text, versions))
@@ -336,12 +336,12 @@ def main():
     answer = rotate()
     check('a device that takes any password is not proved', answer.status_code == 502
           and answer.json()['result'] == 'error' and 'both passwords sign in' in answer.json()['detail']
-          and KV['dealer-17/hub-admin'][-1]['secret'] == DEVICE['password'], answer.text)
+          and KV['org-17/hub-admin'][-1]['secret'] == DEVICE['password'], answer.text)
 
     reset()
     FAULTS[:] = ['lost']
     answer = rotate()
-    versions = KV['dealer-17/hub-admin']
+    versions = KV['org-17/hub-admin']
     check('a write stored with its answer lost is written back', answer.status_code == 422
           and versions[-1]['secret'] == 'old-pass-1234' and len(versions) == 3
           and DEVICE['password'] == 'old-pass-1234', (answer.text, versions))
@@ -349,7 +349,7 @@ def main():
     FAULTS[:] = ['away']
     answer = rotate()
     check('...and one that never landed is left alone', answer.status_code == 422
-          and len(KV['dealer-17/hub-admin']) == 1, answer.text)
+          and len(KV['org-17/hub-admin']) == 1, answer.text)
     reset()
     FAULTS[:] = ['lost', 'away']
     answer = rotate()
@@ -371,7 +371,7 @@ def main():
     finally:
         audit.emit = real_emit
     check('a start event that cannot be written undoes the write', answer.status_code == 409
-          and KV['dealer-17/hub-admin'][-1]['secret'] == 'old-pass-1234'
+          and KV['org-17/hub-admin'][-1]['secret'] == 'old-pass-1234'
           and DEVICE['password'] == 'old-pass-1234', answer.text)
 
     reset()
@@ -395,7 +395,7 @@ def main():
     finally:
         rotation._signs_in, recipes.Device = real_signs_in, real_device
     check('an error in the first sign-in rolls back, the device then gone', answer.status_code == 409
-          and KV['dealer-17/hub-admin'][-1]['secret'] == 'old-pass-1234', answer.text)
+          and KV['org-17/hub-admin'][-1]['secret'] == 'old-pass-1234', answer.text)
 
     reset()
     real_steps = recipes._run_steps

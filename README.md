@@ -6,7 +6,7 @@ those devices for the technician, keeps the device's session on the server,
 and never hands the device's cookies to the browser.
 
 gateway-link decides nothing. It holds no users, organizations or database.
-A decision service of yours (a console, a dealer portal) decides who may open
+A decision service of yours (a console, an operator portal) decides who may open
 what, then calls gateway-link with an OIDC client-credentials token and the
 connection details for that one request: the device's tunnel address, ports,
 host key, and, when it should sign in, a write-only credential.

@@ -48,7 +48,7 @@ openbao.redeem = fake_redeem
 def grant(alg='RS256', key=KEY, **overrides):
     now = int(time.time())
     claims = {'iss': 'https://product.example', 'aud': 'wg-gateway-link', 'sub': 'person-7',
-              'iat': now, 'exp': now + 90, 'jti': uuid.uuid4().hex, 'tenant': 'dealer-17',
+              'iat': now, 'exp': now + 90, 'jti': uuid.uuid4().hex, 'tenant': 'org-17',
               'credential': 'hub-admin', 'device': 'g1', 'sid': 's-1', 'use': 'web'}
     claims.update(overrides)
     claims = {k: v for k, v in claims.items() if v is not None}
@@ -82,7 +82,7 @@ def main():
         ('a life over two minutes', lambda: block(grant(exp=now + 600))),
         ('expired', lambda: block(grant(iat=now - 300, exp=now - 200))),
         ('not yet valid', lambda: block(grant(nbf=now + 60))),
-        ('a tenant with a slash', lambda: block(grant(tenant='dealer/17'))),
+        ('a tenant with a slash', lambda: block(grant(tenant='org/17'))),
         ('a credential with a glob', lambda: block(grant(credential='*'))),
         ('a credential with dot-dot', lambda: block(grant(credential='../x'))),
         ('no jti', lambda: block(grant(jti=None))),
@@ -119,7 +119,7 @@ def check_lan_device():
             lambda: {'kind': 'ssh-password', 'grant': grant(device='g1', use='shell')},
             why="device's label", allowed=credentials.SSH_KINDS, lan=True)
     refused('a jti with a trailing newline', lambda: block(grant(jti='a' * 20 + '\n')))
-    refused('a tenant with a trailing newline', lambda: block(grant(tenant='dealer-17\n')))
+    refused('a tenant with a trailing newline', lambda: block(grant(tenant='org-17\n')))
     print('  ok    a LAN device grant names its label')
 
 
@@ -141,7 +141,7 @@ def check_replay_and_redemption():
     event = audit.sink[-1]
     assert not REDEEMED, 'the audit event redeemed it'
     assert {k: event[k] for k in ('person', 'tenant', 'credential', 'issuer', 'device', 'use')} == {
-        'person': 'person-7', 'tenant': 'dealer-17', 'credential': 'hub-admin',
+        'person': 'person-7', 'tenant': 'org-17', 'credential': 'hub-admin',
         'issuer': 'https://product.example', 'device': 'g1', 'use': 'web'}, event
     assert event['grant'] == made.grant_claims['jti'] and token not in json.dumps(audit.sink)
     print('  ok    audit names the person, tenant, credential and jti, never the grant')
