@@ -35,8 +35,8 @@ browser ──> your console ──(OIDC token, target, credential)──> gatew
   redeems one stored device credential; the secret never passes through
   the product. See [docs/openbao.md](docs/openbao.md).
 - **SOCKS5 per site** (`/gateways/{id}/socks`): plain TCP from a cloud
-  service to devices on one home's LAN, through that home's box, when every
-  home is 192.168.1.x. See [docs/socks.md](docs/socks.md).
+  service to devices on one site's LAN, through that site's gateway, when
+  every site is 192.168.1.x. See [docs/socks.md](docs/socks.md).
 - **Automatic sign-in** to device UIs and shells, with a server-side session
   jar. See [docs/sign-in.md](docs/sign-in.md).
 - **Audit events** for every credential use, to the log and optionally a

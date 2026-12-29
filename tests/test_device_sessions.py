@@ -214,7 +214,7 @@ def test_recipe_sign_in_keeps_cookies_here():
     other = client.get('/gateways/g2/ui/api/status', headers={**HEADERS, 'X-Gateway-Session': session_id})
     assert other.status_code == 403
 
-    # Another device behind the same box (same address, another port) is refused,
+    # Another device behind the same gateway (same address, another port) is refused,
     # over HTTP and over a socket alike.
     elsewhere = {**HEADERS, 'X-Gateway-Ui-Port': str(PORT + 1), 'X-Gateway-Session': session_id}
     assert client.get('/gateways/g1/ui/api/status', headers=elsewhere).status_code == 403

@@ -1,6 +1,6 @@
-"""SOCKS5 to one site's LAN, through its box.
+"""SOCKS5 to one site's LAN, through its gateway.
 
-Pinned, with a stand-in box whose direct-tcpip lands on a local echo server:
+Pinned, with a stand-in gateway whose direct-tcpip lands on a local echo server:
 
   - a grant's allow list is LAN ranges only: no 0.0.0.0/0, no public
     address, no loopback, nothing wider than /16;
@@ -8,7 +8,7 @@ Pinned, with a stand-in box whose direct-tcpip lands on a local echo server:
     no-auth is never offered;
   - a CONNECT reaches only an allowed address and port, literal addresses
     only, and no UDP; the pod itself never dials;
-  - bytes cross both ways through the box's channel;
+  - bytes cross both ways through the gateway's channel;
   - the connection limit holds;
   - every grant, connection and close is audited with site, target and
     caller, and the password is in none of it;
@@ -172,7 +172,7 @@ def main():
                     [], 'x', [{'address': '192.168.1.5', 'ports': [0]}]):
             r = client.post('/gateways/g1/socks', json={**target, 'allow': bad})
             check(f'allow {bad!r} refused', r.status_code == 400, r.text)
-        check('...before any box was signed in to', not BOXES, BOXES)
+        check('...before any gateway was signed in to', not BOXES, BOXES)
 
         r = client.post('/gateways/g1/socks', json={
             **target, 'maxConnections': 1, 'audit': {'org': 'o-17'},
@@ -198,7 +198,7 @@ def main():
         check('an allowed address connects', ok and rep == 0, rep)
         s.sendall(b'hello device')
         check('bytes cross both ways', s.recv(64) == b'HELLO DEVICE')
-        check('...through the box', DIALED[-1] == ('192.168.1.20', 443), DIALED)
+        check('...through the gateway', DIALED[-1] == ('192.168.1.20', 443), DIALED)
 
         ok2, rep2, s2 = socks_connect(port, user, password, '192.168.1.21', 80)
         check('the connection limit holds', ok2 and rep2 == 2, rep2)
@@ -233,7 +233,7 @@ def main():
         check("another gateway's route cannot end it", r.status_code == 404, r.text)
         r = client.delete(f"/gateways/g1/socks/{user}")
         check('the grant ends', r.status_code == 200 and r.json()['closed'], r.text)
-        check('...and the box connection closes', BOXES[-1][1].closed)
+        check('...and the gateway connection closes', BOXES[-1][1].closed)
         ok, rep, s = socks_connect(port, user, password, '192.168.1.20', 443)
         s.close()
         check('...and its credential stops', ok is False)

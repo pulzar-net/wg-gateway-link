@@ -110,7 +110,7 @@ sessions:
   # upgrades, unless you name your own (key `seal.key`, 32 bytes base64).
   sealKeySecret: ""
 
-# SOCKS5 to a site's LAN through its box (docs/socks.md). Grants come from the
+# SOCKS5 to a site's LAN through its gateway (docs/socks.md). Grants come from the
 # API; the endpoint takes only their credentials.
 socks:
   enabled: false

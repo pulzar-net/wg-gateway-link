@@ -250,15 +250,15 @@ paths:
     post:
       tags: [SOCKS5]
       operationId: openSocksGrant
-      summary: A SOCKS5 credential for this site's LAN, through its box
+      summary: A SOCKS5 credential for this site's LAN, through its gateway
       description: >
-        Signs in to the box over SSH now (the credential block, if any, is
+        Signs in to the gateway over SSH now (the credential block, if any, is
         used for that and dropped) and keeps the connection for the grant's
         life. A SOCKS5 CONNECT with the grant's username and password, to
-        SOCKS_PORT, reaches an `allow` address through the box's SSH
+        SOCKS_PORT, reaches an `allow` address through the gateway's SSH
         `direct-tcpip`: literal addresses only, never loopback, link-local or
         multicast, no UDP. Every connection is an audit event (site, target,
-        caller). If the box's connection drops, the grant stops working: ask
+        caller). If the gateway's connection drops, the grant stops working: ask
         for another. 404 when the instance has no SOCKS5 endpoint
         (SOCKS_ENABLED).
       requestBody:
