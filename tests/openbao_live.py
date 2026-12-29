@@ -100,9 +100,9 @@ def run(addr, key, work):
                                              for k in ('expiration_leeway', 'not_before_leeway',
                                                        'clock_skew_leeway')))
 
-    put('dealer-17/hub-admin', {'kind': 'form', 'secret': 'hub-pass', 'username': 'admin'})
-    put('dealer-17/other', {'kind': 'form', 'secret': 'other-pass', 'username': 'admin'})
-    put('dealer-18/hub-admin', {'kind': 'form', 'secret': 'theirs', 'username': 'admin'})
+    put('org-17/hub-admin', {'kind': 'form', 'secret': 'hub-pass', 'username': 'admin'})
+    put('org-17/other', {'kind': 'form', 'secret': 'other-pass', 'username': 'admin'})
+    put('org-18/hub-admin', {'kind': 'form', 'secret': 'theirs', 'username': 'admin'})
 
     cleaner = requests.post(f'{addr}/v1/auth/token/create', headers=root, timeout=5, json={
         'policies': ['gwl-cleaner'], 'no_default_policy': True, 'ttl': '1h'}).json()
@@ -119,7 +119,7 @@ def run(addr, key, work):
     def grant(**overrides):
         now = int(time.time())
         claims = {'iss': ISSUER, 'aud': AUDIENCE, 'sub': 'person-7', 'iat': now,
-                  'exp': now + 60, 'jti': uuid.uuid4().hex, 'tenant': 'dealer-17',
+                  'exp': now + 60, 'jti': uuid.uuid4().hex, 'tenant': 'org-17',
                   'credential': 'hub-admin', 'device': 'g1', 'sid': 's-1', 'use': 'web'}
         claims.update(overrides)
         return jwt.encode(claims, key, algorithm='RS256')
@@ -137,7 +137,7 @@ def run(addr, key, work):
     redeemed = openbao.redeem(g, claims, keep_for_writes=True)
     # Its one use was the read: the token is spent. (That it could read no
     # other path is proofs/openbao_scope.py's.)
-    r = requests.get(f'{addr}/v1/creds/data/dealer-17/hub-admin',
+    r = requests.get(f'{addr}/v1/creds/data/org-17/hub-admin',
                      headers={'X-Vault-Token': redeemed._token}, timeout=5)
     check('a sign-in token is spent by its read', r.status_code == 403, r.status_code)
     redeemed.done()
@@ -158,7 +158,7 @@ def run(addr, key, work):
                              allowed=credentials.HTTP_KINDS, gateway_id='g1')
     check('the next sign-in has the new secret', made.secret == 'next-pass')
 
-    r = requests.get(f'{addr}/v1/creds/data/dealer-17/hub-admin',
+    r = requests.get(f'{addr}/v1/creds/data/org-17/hub-admin',
                      headers={'X-Vault-Token': cleaner['auth']['client_token']}, timeout=5)
     check('the cleaner reads no secret', r.status_code == 403, r.status_code)
 

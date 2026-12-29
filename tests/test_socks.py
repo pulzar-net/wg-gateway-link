@@ -175,7 +175,7 @@ def main():
         check('...before any box was signed in to', not BOXES, BOXES)
 
         r = client.post('/gateways/g1/socks', json={
-            **target, 'maxConnections': 1, 'audit': {'dealer': 'd-17'},
+            **target, 'maxConnections': 1, 'audit': {'org': 'o-17'},
             'allow': ['192.168.1.0/24', {'address': '172.16.5.30', 'ports': [1883]}]})
         check('a grant', r.status_code == 200, r.text)
         grant = r.json()
@@ -244,7 +244,7 @@ def main():
     check('every connection is audited',
           {e['result'] for e in connects} == {'ok', 'refused'}
           and all(e['gatewayId'] == 'g1' and e['target'] for e in connects), connects)
-    check('...with the caller context', all(e.get('context') == {'dealer': 'd-17'} for e in connects))
+    check('...with the caller context', all(e.get('context') == {'org': 'o-17'} for e in connects))
     closes = [e for e in audit.sink if e['event'] == 'socks.close']
     check('closes carry the bytes', closes and closes[0]['bytesUp'] == 12, closes)
     check('the end is audited', 'socks.end' in events, events)

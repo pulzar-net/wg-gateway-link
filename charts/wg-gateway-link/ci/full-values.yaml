@@ -50,7 +50,7 @@ plugins: [example_plugin]
 socks:
   enabled: true
   callers:
-    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: composer}}
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: console}}
 extraEnv:
   - {name: EXAMPLE, value: "1"}
 extraContainers:

@@ -19,7 +19,7 @@ POST /gateways/{id}/socks
   "mgmtHost": "100.96.0.2", "sshKeyId": "…", "sshCertificate": "…",
   "allow": ["192.168.1.0/24", {"address": "192.168.1.30", "ports": [1883, 8883]}],
   "ttlSeconds": 1800, "maxConnections": 16,
-  "audit": {"dealer": "d-17"}
+  "audit": {"org": "o-17"}
 }
 ```
 

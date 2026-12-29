@@ -1,6 +1,6 @@
 # Credentials from OpenBao
 
-A product (a console, a dealer portal) decides who may use which stored
+A product (a console, an operator portal) decides who may use which stored
 device credential. gateway-link signs in to the device. The secret goes from
 OpenBao to gateway-link, never through the product:
 

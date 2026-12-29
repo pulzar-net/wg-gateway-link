@@ -98,7 +98,7 @@ Each is a JSON log line on the `wg_gateway_link.audit` logger, and a POST to
 {"event": "credential.use", "at": "2026-12-28T15:04:05Z", "kind": "form",
  "purpose": "ui-session", "result": "ok", "gatewayId": "…", "caller": "console",
  "target": "100.96.0.9:443", "session": "3f2a…", "context": {"ticket": "T-1"},
- "person": "person-7", "tenant": "dealer-17", "credential": "hub-admin",
+ "person": "person-7", "tenant": "org-17", "credential": "hub-admin",
  "grant": "<jti>", "issuer": "https://console.example", "device": "…", "use": "web"}
 ```
 
