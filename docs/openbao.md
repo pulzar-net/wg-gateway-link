@@ -28,7 +28,7 @@ publishes), valid for at most two minutes:
 | `tenant`, `credential` | the stored credential's path: one segment each, `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` |
 | `device` | exactly the device called: the gateway id for the gateway itself, `<gatewayId>/<label>` for a device behind it (a forward's or a web session's `label`). Neither is taken for the other, and a forward with no label takes no grant. |
 | `sid` | the person's session at the product |
-| `use` | `web` (basic, digest, form), `shell` (SSH, telnet), `rotate` |
+| `use` | `web` (basic, digest, form, web), `shell` (SSH, telnet), `rotate` |
 
 The schema is `CredentialGrant` in spec/schemas/credential.yaml, and the
 stored secret's is `StoredCredential`.

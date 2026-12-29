@@ -1,0 +1,705 @@
+{
+ "about": "The requests a device is sent for each login type, as the platform's own device proxy sent them before gateway-link signed in, but where a scenario's `about` says otherwise: tests/test_device_logins.py replays `browser` through gateway-link against stand-in devices and holds what each device was sent to `sent`. A credential's secret is `password` unless it says otherwise. `auth`: none, `basic`, or `digest <nonce count>`; `assertion`: the caller's own header, which the session device takes when it is `good`.",
+ "password": "aB3dE5gH7jK9mN2p",
+ "scenarios": [
+  {
+   "name": "json-session",
+   "about": "A JSON login with a password only; its cookie is the session.",
+   "device": "session",
+   "credential": {
+    "kind": "web",
+    "username": "",
+    "recipeDocument": {
+     "id": "session",
+     "credentials": [
+      "password"
+     ],
+     "form": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/api/v1/session",
+        "headers": {
+         "Content-Type": "application/json"
+        },
+        "body": "{\"password\": \"{{json:credential.password}}\"}",
+        "expect": {
+         "status": [
+          200,
+          204
+         ],
+         "cookie": "ardu_session"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "status": 200
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "status": 200
+    }
+   ],
+   "sent": [
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"aB3dE5gH7jK9mN2p\"}",
+     "contentType": "application/json"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "cookie": "ardu_session=tok1"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "cookie": "ardu_session=tok1"
+    }
+   ]
+  },
+  {
+   "name": "json-session-lazy",
+   "about": "The same device given the caller's own header: no login until it answers 401. The earlier proxy also sent the caller's header on the login POST; the device's login ignores it, and gateway-link sends the recipe's request only.",
+   "device": "session",
+   "lazy": true,
+   "credential": {
+    "kind": "web",
+    "username": "",
+    "recipeDocument": {
+     "id": "session",
+     "credentials": [
+      "password"
+     ],
+     "form": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/api/v1/session",
+        "headers": {
+         "Content-Type": "application/json"
+        },
+        "body": "{\"password\": \"{{json:credential.password}}\"}",
+        "expect": {
+         "status": [
+          200,
+          204
+         ],
+         "cookie": "ardu_session"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/",
+     "status": 200,
+     "assertion": "good"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "status": 200,
+     "assertion": "stale"
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/",
+     "assertion": "good"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "assertion": "stale"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"aB3dE5gH7jK9mN2p\"}",
+     "contentType": "application/json"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "cookie": "ardu_session=tok1",
+     "assertion": "stale"
+    }
+   ]
+  },
+  {
+   "name": "json-session-refused",
+   "about": "A wrong password: refused, and not tried again.",
+   "device": "session",
+   "credential": {
+    "kind": "web",
+    "username": "",
+    "secret": "wrong-password",
+    "recipeDocument": {
+     "id": "session",
+     "credentials": [
+      "password"
+     ],
+     "form": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/api/v1/session",
+        "headers": {
+         "Content-Type": "application/json"
+        },
+        "body": "{\"password\": \"{{json:credential.password}}\"}",
+        "expect": {
+         "status": [
+          200,
+          204
+         ],
+         "cookie": "ardu_session"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "opened": 403,
+   "browser": [],
+   "sent": [
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"wrong-password\"}",
+     "contentType": "application/json"
+    }
+   ]
+  },
+  {
+   "name": "digest",
+   "about": "A camera that asks for Digest: the first 401 is answered, then each request is answered ahead.",
+   "device": "digest",
+   "credential": {
+    "kind": "web",
+    "username": "admin"
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/cgi-bin/snapshot.cgi?ch=1",
+     "status": 200
+    },
+    {
+     "method": "GET",
+     "path": "/index.html",
+     "status": 200
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/cgi-bin/snapshot.cgi?ch=1"
+    },
+    {
+     "method": "GET",
+     "path": "/cgi-bin/snapshot.cgi?ch=1",
+     "auth": "digest 00000001"
+    },
+    {
+     "method": "GET",
+     "path": "/index.html",
+     "auth": "digest 00000002"
+    }
+   ]
+  },
+  {
+   "name": "digest-stale",
+   "about": "The nonce goes stale: answered again with the new one, not refused.",
+   "device": "digest-stale",
+   "credential": {
+    "kind": "web",
+    "username": "admin"
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/a",
+     "status": 200
+    },
+    {
+     "method": "GET",
+     "path": "/b",
+     "status": 200
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/a"
+    },
+    {
+     "method": "GET",
+     "path": "/a",
+     "auth": "digest 00000001"
+    },
+    {
+     "method": "GET",
+     "path": "/b",
+     "auth": "digest 00000002"
+    },
+    {
+     "method": "GET",
+     "path": "/b",
+     "auth": "digest 00000001"
+    }
+   ]
+  },
+  {
+   "name": "digest-refused",
+   "about": "A wrong password: asked twice, then the refused page, and the session ends.",
+   "device": "digest",
+   "credential": {
+    "kind": "web",
+    "username": "admin",
+    "secret": "wrong-password"
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/index.html",
+     "status": 403
+    },
+    {
+     "method": "GET",
+     "path": "/index.html",
+     "status": 410
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/index.html"
+    },
+    {
+     "method": "GET",
+     "path": "/index.html",
+     "auth": "digest 00000001"
+    }
+   ]
+  },
+  {
+   "name": "basic",
+   "about": "A device that asks for Basic.",
+   "device": "basic",
+   "credential": {
+    "kind": "web",
+    "username": "admin"
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/",
+     "status": 200
+    },
+    {
+     "method": "GET",
+     "path": "/status",
+     "status": 200
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/"
+    },
+    {
+     "method": "GET",
+     "path": "/",
+     "auth": "basic"
+    },
+    {
+     "method": "GET",
+     "path": "/status",
+     "auth": "basic"
+    }
+   ]
+  },
+  {
+   "name": "inject",
+   "about": "A camera whose page sends the login in every request: signed in with stand-ins, the login put in on the way.",
+   "device": "inject",
+   "credential": {
+    "kind": "web",
+    "username": "admin",
+    "recipeDocument": {
+     "id": "camera",
+     "credentials": [
+      "username",
+      "password"
+     ],
+     "inject": {
+      "autofill": {
+       "fields": {
+        "#username, #hb_style_username": "pulzr",
+        "#password, #hb_style_password": "pulzr-saved"
+       },
+       "submit": "#b_login"
+      },
+      "body": [
+       {
+        "between": [
+         "<userid>",
+         "</userid>"
+        ],
+        "value": "{{hex:des-ecb:WebLogin:latin1:credential.username}}"
+       },
+       {
+        "between": [
+         "<passwd>",
+         "</passwd>"
+        ],
+        "value": "{{hex:des-ecb:WebLogin:latin1:credential.password}}"
+       }
+      ],
+      "query": [
+       {
+        "path": "/cgi-bin/getuid",
+        "params": {
+         "username": "{{alnum:credential.username}}",
+         "password": "{{alnum:credential.password}}"
+        }
+       }
+      ],
+      "cookies": [
+       {
+        "name": "ipc_*_username",
+        "value": "{{credential.username}}"
+       },
+       {
+        "name": "ipc_*_password",
+        "value": "{{hex:md5:latin1:credential.password}}"
+       }
+      ],
+      "answers": [
+       {
+        "path": "/getUserConfigPwdEntrypt",
+        "between": [
+         "Username=\"",
+         "\""
+        ],
+        "username": "pulzr"
+       }
+      ],
+      "refused": [
+       "passwordError",
+       "passwordLock"
+      ]
+     }
+    }
+   },
+   "browser": [
+    {
+     "method": "POST",
+     "path": "/getUserConfig",
+     "status": 200,
+     "body": "<soap:Envelope><soap:Header>\t<userid>pulzr</userid>\t<passwd>pulzr-saved</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>",
+     "answer": "<Accounts/>"
+    },
+    {
+     "method": "POST",
+     "path": "/getUserConfigPwdEntrypt",
+     "status": 200,
+     "body": "<soap:Envelope><soap:Header>\t<userid>pulzr</userid>\t<passwd>pulzr-saved</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>",
+     "answer": "<Accounts><Account Username=\"pulzr\" Group=\"Administrator\"/><Account Username=\"viewer\" Group=\"User\"/></Accounts>"
+    },
+    {
+     "method": "GET",
+     "path": "/cgi-bin/getuid?username=pulzr&password=pulzrsaved&timestamp=1",
+     "status": 200
+    },
+    {
+     "method": "GET",
+     "path": "/index.html",
+     "status": 200,
+     "cookie": "ipc_10.0.0.112_username=pulzr; ipc_10.0.0.112_password=abc; ipc_10.0.0.112_webLanguage=en_us"
+    }
+   ],
+   "sent": [
+    {
+     "method": "POST",
+     "path": "/getUserConfig",
+     "body": "<soap:Envelope><soap:Header>\t<userid>52851dbd7918bbae</userid>\t<passwd>5eb24780d8c2d0a272108a790e43b647</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>"
+    },
+    {
+     "method": "POST",
+     "path": "/getUserConfigPwdEntrypt",
+     "body": "<soap:Envelope><soap:Header>\t<userid>52851dbd7918bbae</userid>\t<passwd>5eb24780d8c2d0a272108a790e43b647</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>"
+    },
+    {
+     "method": "GET",
+     "path": "/cgi-bin/getuid?username=admin&password=aB3dE5gH7jK9mN2p&timestamp=1"
+    },
+    {
+     "method": "GET",
+     "path": "/index.html",
+     "cookie": "ipc_10.0.0.112_username=admin; ipc_10.0.0.112_password=c2f2824b3a64ac1e380b112e9ca61300; ipc_10.0.0.112_webLanguage=en_us"
+    }
+   ]
+  },
+  {
+   "name": "inject-refused",
+   "about": "The camera answers that the login was refused: the refused page, and the session ends.",
+   "device": "inject",
+   "credential": {
+    "kind": "web",
+    "username": "admin",
+    "secret": "wrong-password",
+    "recipeDocument": {
+     "id": "camera",
+     "credentials": [
+      "username",
+      "password"
+     ],
+     "inject": {
+      "autofill": {
+       "fields": {
+        "#username, #hb_style_username": "pulzr",
+        "#password, #hb_style_password": "pulzr-saved"
+       },
+       "submit": "#b_login"
+      },
+      "body": [
+       {
+        "between": [
+         "<userid>",
+         "</userid>"
+        ],
+        "value": "{{hex:des-ecb:WebLogin:latin1:credential.username}}"
+       },
+       {
+        "between": [
+         "<passwd>",
+         "</passwd>"
+        ],
+        "value": "{{hex:des-ecb:WebLogin:latin1:credential.password}}"
+       }
+      ],
+      "query": [
+       {
+        "path": "/cgi-bin/getuid",
+        "params": {
+         "username": "{{alnum:credential.username}}",
+         "password": "{{alnum:credential.password}}"
+        }
+       }
+      ],
+      "cookies": [
+       {
+        "name": "ipc_*_username",
+        "value": "{{credential.username}}"
+       },
+       {
+        "name": "ipc_*_password",
+        "value": "{{hex:md5:latin1:credential.password}}"
+       }
+      ],
+      "answers": [
+       {
+        "path": "/getUserConfigPwdEntrypt",
+        "between": [
+         "Username=\"",
+         "\""
+        ],
+        "username": "pulzr"
+       }
+      ],
+      "refused": [
+       "passwordError",
+       "passwordLock"
+      ]
+     }
+    }
+   },
+   "browser": [
+    {
+     "method": "POST",
+     "path": "/getUserConfig",
+     "status": 403,
+     "body": "<soap:Envelope><soap:Header>\t<userid>pulzr</userid>\t<passwd>pulzr-saved</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>"
+    },
+    {
+     "method": "POST",
+     "path": "/getUserConfig",
+     "status": 410,
+     "body": "<soap:Envelope><soap:Header>\t<userid>pulzr</userid>\t<passwd>pulzr-saved</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>"
+    }
+   ],
+   "sent": [
+    {
+     "method": "POST",
+     "path": "/getUserConfig",
+     "body": "<soap:Envelope><soap:Header>\t<userid>52851dbd7918bbae</userid>\t<passwd>e310434961ebdea02301394e91327ab5</passwd></soap:Header><soap:Body></soap:Body></soap:Envelope>"
+    }
+   ]
+  },
+  {
+   "name": "json-session-device-fails",
+   "about": "The device answers the login with a 503: the device failed, not the login, which is kept (502, not login_refused).",
+   "device": "session",
+   "credential": {
+    "kind": "web",
+    "username": "",
+    "secret": "device-breaks",
+    "recipeDocument": {
+     "id": "session",
+     "credentials": [
+      "password"
+     ],
+     "form": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/api/v1/session",
+        "headers": {
+         "Content-Type": "application/json"
+        },
+        "body": "{\"password\": \"{{json:credential.password}}\"}",
+        "expect": {
+         "status": [
+          200,
+          204
+         ],
+         "cookie": "ardu_session"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "opened": 502,
+   "browser": [],
+   "sent": [
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"device-breaks\"}",
+     "contentType": "application/json"
+    }
+   ]
+  },
+  {
+   "name": "json-session-lazy-device-fails",
+   "about": "A lazy session whose device breaks on the login: each 401 tries once more, the page gets 502, and the session stays.",
+   "device": "session",
+   "lazy": true,
+   "credential": {
+    "kind": "web",
+    "username": "",
+    "secret": "device-breaks",
+    "recipeDocument": {
+     "id": "session",
+     "credentials": [
+      "password"
+     ],
+     "form": {
+      "steps": [
+       {
+        "method": "POST",
+        "path": "/api/v1/session",
+        "headers": {
+         "Content-Type": "application/json"
+        },
+        "body": "{\"password\": \"{{json:credential.password}}\"}",
+        "expect": {
+         "status": [
+          200,
+          204
+         ],
+         "cookie": "ardu_session"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "status": 502,
+     "assertion": "stale"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "status": 502,
+     "assertion": "stale"
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "assertion": "stale"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"device-breaks\"}",
+     "contentType": "application/json"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/state",
+     "assertion": "stale"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/session",
+     "body": "{\"password\": \"device-breaks\"}",
+     "contentType": "application/json"
+    }
+   ]
+  },
+  {
+   "name": "digest-auth-int",
+   "about": "A challenge gateway-link cannot answer (qop auth-int alone): the 401 goes to the page as it came, and the session stays.",
+   "device": "digest-int",
+   "credential": {
+    "kind": "web",
+    "username": "admin"
+   },
+   "browser": [
+    {
+     "method": "GET",
+     "path": "/",
+     "status": 401
+    },
+    {
+     "method": "GET",
+     "path": "/",
+     "status": 401
+    }
+   ],
+   "sent": [
+    {
+     "method": "GET",
+     "path": "/"
+    },
+    {
+     "method": "GET",
+     "path": "/"
+    }
+   ]
+  }
+ ]
+}

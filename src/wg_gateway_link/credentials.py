@@ -1,11 +1,11 @@
 """The write-only credential block a caller sends to sign in to a device.
 
-    {"kind": "basic" | "digest" | "form" | "ssh-password" | "ssh-key" | "telnet",
+    {"kind": "basic" | "digest" | "form" | "web" | "ssh-password" | "ssh-key" | "telnet",
      "username": "admin",              # optional: the stored one, else this
      "grant": "<JWT>",                 # the product's grant: OpenBao holds the secret
      "recipe": "vendor/model@1",       # optional: an installed integration's recipes
                                        #   (vendor/model@1#id names one)
-     "recipeDocument": {...},          # optional: one recipe inline (form, telnet)
+     "recipeDocument": {...},          # optional: one recipe inline (form, http, inject, telnet)
      "form": {"path": "/login", "usernameField": "username",
               "passwordField": "password"}}   # optional: plain form login
 
@@ -31,8 +31,8 @@ import paramiko
 
 from . import openbao
 
-KINDS = ('basic', 'digest', 'form', 'ssh-password', 'ssh-key', 'telnet')
-HTTP_KINDS = ('basic', 'digest', 'form')
+KINDS = ('basic', 'digest', 'form', 'web', 'ssh-password', 'ssh-key', 'telnet')
+HTTP_KINDS = ('basic', 'digest', 'form', 'web')
 SSH_KINDS = ('ssh-password', 'ssh-key')
 
 MAX_USERNAME = 256

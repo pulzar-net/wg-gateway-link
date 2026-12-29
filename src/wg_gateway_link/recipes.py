@@ -34,6 +34,7 @@ import os
 import re
 import time
 import zlib
+from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import quote
 
@@ -56,8 +57,16 @@ LOGIN_PROMPTS = ('login:', 'user name:')
 PASSWORD_PROMPTS = ('password:',)
 # What gateway-link can give a recipe: the stored credential's two fields.
 FIELDS = ('username', 'password')
-_FUNCS = (('md5hex:', 'md5'), ('sha1hex:', 'sha1'), ('sha256hex:', 'sha256'), ('b64:', 'b64'),
-          ('urlenc:', 'urlenc'), ('json:', 'json'))
+_FUNCS = (('md5hex:', 'md5hex'), ('sha1hex:', 'sha1hex'), ('sha256hex:', 'sha256hex'), ('b64:', 'b64'),
+          ('urlenc:', 'urlenc'), ('json:', 'json'), ('latin1:', 'latin1'), ('utf8:', 'utf8'),
+          ('md5:', 'md5'), ('hex:', 'hex'), ('alnum:', 'alnum'))
+KINDS = ('form', 'wasm', 'telnet', 'http', 'inject')
+# Sessions that keep the device's login, sealed, for their life.
+SEALED = ('http', 'inject', 'lazy')
+MAX_RULES = 16
+# A des-ecb key: 8 printable ASCII characters, none of them : { or }.
+# A cookie name, with * and ? as wildcards.
+_COOKIE_GLOB = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z?-]{1,128}")
 _IDENT = re.compile(r'[a-z_][a-z0-9_]{0,63}')
 _RECIPE_ID = re.compile(r'[a-z_][a-z0-9_-]{0,63}')
 _HEADER = re.compile(r'^[A-Za-z0-9-]{1,64}$')
@@ -73,6 +82,24 @@ class LoginRefused(Exception):
     """The device did not take the credential."""
 
 
+class DeviceFailed(LoginRefused):
+    """The device broke (a 5xx) while signing in: not the login's fault, so
+    the login is kept. A LoginRefused for any caller that does not tell the
+    two apart (a rotation still rolls back)."""
+
+
+def des_key(k):
+    """A des-ecb key: 8 printable ASCII characters, none of them : { or }."""
+    return len(k) == 8 and all('!' <= c <= '~' and c not in ':{}' for c in k)
+
+
+def _not_taken(at, status):
+    """A status a step or check did not expect: the device broken, or the login refused."""
+    if status >= 500:
+        return DeviceFailed(f'{at}: status {status}: the device failed')
+    return LoginRefused(f'{at}: status {status}')
+
+
 # ── templates (login.rs: parse_expr, eval, render) ───────────────────────────
 
 def _ident(s):
@@ -86,12 +113,17 @@ def is_path(p):
 
 def _expr(s):
     """A placeholder's inside, parsed: ('basic', user, password),
-    ('apply', func, expr) or ('terms', [(kind, value), ...])."""
+    ('apply', func, expr), ('des', key, expr) or ('terms', [(kind, value), ...])."""
     s = s.strip()
     if s.startswith('basic:'):
         u, sep, p = s[len('basic:'):].partition(':')
         if sep and _ident(u) and _ident(p):
             return ('basic', u, p)
+    if s.startswith('des-ecb:'):
+        rest = s[len('des-ecb:'):]
+        if not des_key(rest[:8]) or rest[8:9] != ':':
+            raise RecipeError('des-ecb takes an 8-character key: des-ecb:<key>:')
+        return ('des', rest[:8], _expr(rest[9:]))
     for prefix, func in _FUNCS:
         if s.startswith(prefix):
             return ('apply', func, _expr(s[len(prefix):]))
@@ -140,7 +172,7 @@ def _named(e, out):
         out.extend(v for k, v in e[1] if k == 'credential')
     elif e[0] == 'basic':
         out.extend(e[1:])
-    else:
+    else:  # apply, des
         _named(e[2], out)
 
 
@@ -214,22 +246,49 @@ class Secrets:
         return any(value in text for value in self.values)
 
 
+def _bytes(value):
+    """Text as UTF-8; bytes as they are."""
+    return value if isinstance(value, bytes) else value.encode()
+
+
+def _text(value):
+    """Bytes read as Latin-1; text as it is."""
+    return value.decode('latin-1') if isinstance(value, bytes) else value
+
+
+def des_ecb(data, key):
+    """DES-ECB, zero padded to whole blocks, nothing for nothing: as some
+    devices' pages send a password. It protects nothing. cryptography has
+    DES only as triple DES, which with the key three times is DES."""
+    try:
+        from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+    except ImportError:  # cryptography before 43
+        from cryptography.hazmat.primitives.ciphers.algorithms import TripleDES
+    from cryptography.hazmat.primitives.ciphers import Cipher, modes
+
+    if not data:
+        return b''
+    data += b'\0' * (-len(data) % 8)
+    cipher = Cipher(TripleDES(key * 3), modes.ECB()).encryptor()
+    return cipher.update(data) + cipher.finalize()
+
+
 def _eval(e, creds, var, secrets):
-    """An expression's bytes, and whether they hold a secret."""
+    """An expression's value, text or bytes, and whether it holds a secret."""
     if e[0] == 'terms':
-        out, held = b'', False
+        out, held = '', False
         for kind, value in e[1]:
             if kind == 'credential':
                 if value not in creds:
                     raise RecipeError(f'no credential {value}')
                 held |= value in secrets.names
-                out += creds[value].encode()
+                out += creds[value]
             elif kind == 'var':
                 if value not in var:
                     raise RecipeError(f'nothing captured as {value}')
-                out += var[value].encode()
+                out += var[value]
             else:
-                out += value.encode()
+                out += value
         return out, held
     if e[0] == 'basic':
         for name in e[1:]:
@@ -239,32 +298,42 @@ def _eval(e, creds, var, secrets):
         held = e[1] in secrets.names or e[2] in secrets.names
         if held:
             secrets.add(out)
-        return out.encode(), held
+        return out, held
     inner, held = _eval(e[2], creds, var, secrets)
-    func = e[1]
-    if func in ('md5', 'sha1', 'sha256'):
-        # A digest does not give the secret back.
-        return hashlib.new(func, inner).hexdigest().encode(), False
-    if func == 'b64':
-        out = base64.b64encode(inner).decode()
-    elif func == 'json':
-        # A JSON string's inside, without its quotes: "{{json:credential.password}}".
-        try:
-            out = json.dumps(inner.decode(), ensure_ascii=False)[1:-1]
-        except UnicodeDecodeError:
-            raise RecipeError('json: takes text') from None
+    if e[0] == 'des':
+        out = des_ecb(_bytes(inner), e[1].encode('latin-1'))
     else:
-        out = urlenc(inner)
+        func = e[1]
+        if func in ('md5hex', 'sha1hex', 'sha256hex'):
+            # A digest does not give the secret back.
+            return hashlib.new(func[:-3], _bytes(inner)).hexdigest(), False
+        if func == 'md5':
+            return hashlib.md5(_bytes(inner)).digest(), False  # noqa: S324 -- the device's choice
+        if func == 'b64':
+            out = base64.b64encode(_bytes(inner)).decode()
+        elif func == 'json':
+            # A JSON string's inside, without its quotes: "{{json:credential.password}}".
+            out = json.dumps(_text(inner), ensure_ascii=False)[1:-1]
+        elif func == 'urlenc':
+            out = urlenc(_bytes(inner))
+        elif func == 'latin1':
+            out = inner.encode('latin-1', 'replace') if isinstance(inner, str) else inner
+        elif func == 'utf8':
+            out = _bytes(inner)
+        elif func == 'hex':
+            out = _bytes(inner).hex()
+        else:  # alnum
+            out = re.sub(r'[^A-Za-z0-9]', '', _text(inner))
     if held:
-        secrets.add(out)
-    return out.encode(), held
+        secrets.add(_text(out))
+    return out, held
 
 
 def render(t, creds, var, secrets):
-    out = b''
+    out = ''
     for piece in _template(t):
-        out += piece.encode() if isinstance(piece, str) else _eval(piece, creds, var, secrets)[0]
-    return out.decode('utf-8', 'replace')
+        out += piece if isinstance(piece, str) else _text(_eval(piece, creds, var, secrets)[0])
+    return out
 
 
 # ── checking a recipe (login.rs: Recipe::validate, beyond the schema) ────────
@@ -349,15 +418,89 @@ def _check_steps(steps, where, named):
                 raise RecipeError(f'{at}: expect.{key} is text')
 
 
+def _text_of(value, what, low=1, high=128):
+    if not isinstance(value, str) or not low <= len(value) <= high:
+        raise RecipeError(f'{what} is {low} to {high} characters')
+    return value
+
+
+def _rules(rules, key, keys):
+    value = rules.get(key) or []
+    if not isinstance(value, list) or len(value) > MAX_RULES:
+        raise RecipeError(f'inject: {key} is a list of at most {MAX_RULES}')
+    for i, rule in enumerate(value):
+        _only(rule, keys, f'inject: {key} {i}')
+    return value
+
+
+def _markers(value, what):
+    if not isinstance(value, list) or len(value) != 2:
+        raise RecipeError(f'{what} is [start, end]')
+    for v in value:
+        _text_of(v, f'{what}: a marker')
+
+
+def _template_of(value, what):
+    if not isinstance(value, str):
+        raise RecipeError(f'{what} is a template')
+    return value
+
+
+def _check_inject(rules, named, none, has_username):
+    """An inject recipe's rules (pulzr-package-sdk's check_inject)."""
+    _only(rules, ('autofill', 'body', 'query', 'cookies', 'answers', 'refused'), 'inject')
+    autofill = rules.get('autofill')
+    if autofill is not None:
+        _only(autofill, ('fields', 'submit'), 'inject: autofill')
+        fields = _strings(autofill.get('fields'), 'inject: autofill.fields')
+        _text_of(autofill.get('submit'), 'inject: autofill.submit', high=256)
+        if len(fields) > MAX_RULES or not all(len(v) <= 128 for v in fields.values()):
+            raise RecipeError(f'inject: autofill.fields is at most {MAX_RULES} of 128 characters')
+        for v in [*fields.values(), autofill['submit']]:
+            if '{{' in v:
+                raise RecipeError('inject: autofill fills in stand-ins, never a credential')
+    for i, rule in enumerate(_rules(rules, 'body', ('between', 'value'))):
+        _markers(rule.get('between'), f'inject: body {i}: between')
+        named(_template_of(rule.get('value'), f'inject: body {i}: value'), f'inject: body {i}: value')
+    for i, rule in enumerate(_rules(rules, 'query', ('path', 'params'))):
+        if not is_path(rule.get('path')):
+            raise RecipeError(f'inject: query {i}: path is a path on the device, starting with /')
+        none(rule['path'], f'inject: query {i}: path')
+        params = _strings(rule.get('params'), f'inject: query {i}: params')
+        if not 1 <= len(params) <= MAX_RULES:
+            raise RecipeError(f'inject: query {i}: params has 1 to {MAX_RULES}')
+        for name, value in params.items():
+            named(value, f'inject: query {i}: {name}')
+    for i, rule in enumerate(_rules(rules, 'cookies', ('name', 'value'))):
+        if not isinstance(rule.get('name'), str) or not _COOKIE_GLOB.fullmatch(rule['name']):
+            raise RecipeError(f'inject: cookies {i}: name is a cookie name, with * and ? as wildcards')
+        named(_template_of(rule.get('value'), f'inject: cookies {i}: value'), f'inject: cookies {i}: value')
+    for i, rule in enumerate(_rules(rules, 'answers', ('path', 'between', 'username'))):
+        if not is_path(rule.get('path')):
+            raise RecipeError(f'inject: answers {i}: path is a path on the device, starting with /')
+        _markers(rule.get('between'), f'inject: answers {i}: between')
+        if '{{' in _text_of(rule.get('username'), f'inject: answers {i}: username', high=64):
+            raise RecipeError(f'inject: answers {i}: username is a stand-in, never a credential')
+    if rules.get('answers') and not has_username:
+        raise RecipeError('inject: answers need the recipe to name username')
+    refused = rules.get('refused') or []
+    if not isinstance(refused, list) or len(refused) > MAX_RULES:
+        raise RecipeError(f'inject: refused is a list of at most {MAX_RULES}')
+    for v in refused:
+        _text_of(v, 'inject: a refused answer', high=64)
+    if not any(rules.get(k) for k in ('body', 'query', 'cookies')):
+        raise RecipeError('inject needs a body, query or cookies rule, or nothing carries the login')
+
+
 def check(r, declared=None):
     """One recipe, checked, or RecipeError. `declared` is the manifest's
     credential fields, when there is a manifest."""
-    _only(r, ('id', 'title', 'match', 'credentials', 'form', 'wasm', 'telnet', 'check', 'expired',
+    _only(r, ('id', 'title', 'match', 'credentials', *KINDS, 'check', 'expired',
               'logout', 'rotate'), 'a recipe')
     if not isinstance(r.get('id'), str) or not _RECIPE_ID.fullmatch(r['id']):
         raise RecipeError(f'{r.get("id")!r} is not a recipe id')
-    if sum(k in r for k in ('form', 'wasm', 'telnet')) != 1:
-        raise RecipeError('a recipe is a form, a wasm or a telnet one, exactly one')
+    if sum(k in r for k in KINDS) != 1:
+        raise RecipeError('a recipe is a form, a wasm, a telnet, an http or an inject one, exactly one')
     names = r.get('credentials') or []
     if not isinstance(names, list) or not all(_ident(n) for n in names) or len(set(names)) < len(names):
         raise RecipeError('credentials is a list of field names')
@@ -395,6 +538,18 @@ def check(r, declared=None):
             raise RecipeError("a telnet recipe has no check, expired, logout or rotate: those are HTTP's")
     if r.get('wasm') is not None and r['wasm'] != {}:
         raise RecipeError('wasm is {} for now')
+    if 'http' in r:
+        if r['http'] != {}:
+            raise RecipeError('http is {} for now')
+        if 'password' not in names or set(names) - {'username', 'password'}:
+            raise RecipeError('an http recipe names password, and username if the device asks for one')
+        if any(k in r for k in ('expired', 'logout', 'rotate')):
+            raise RecipeError('an http recipe answers each challenge: it has no expired, logout or rotate')
+    if 'inject' in r:
+        if any(k in r for k in ('check', 'expired', 'logout', 'rotate')):
+            raise RecipeError('an inject recipe carries the login in each request: '
+                              'it has no check, expired, logout or rotate')
+        _check_inject(r['inject'], named, none, 'username' in names)
     form = r.get('form')
     if form is not None:
         _only(form, ('steps', 'session'), 'form')
@@ -573,6 +728,9 @@ class Chosen:
         self.ref = ref or f'inline/{recipe["id"]}'
 
 
+HTTP_RECIPE = {'id': 'http', 'credentials': ['username', 'password'], 'http': {}}
+
+
 def plain_form(form):
     """The plain form login: the page first, for its cookies, then the post.
     A post that sets no new cookie did not sign in."""
@@ -635,11 +793,17 @@ def choose(credential, scheme, port):
         chosen = Chosen(found[0], public_credentials(manifest), manifest, directory, ref)
     elif credential.kind == 'form':
         return Chosen(plain_form(credential.form), {'username'}, plain=True)
+    elif credential.kind == 'web' and not telnet:
+        # A web login with no recipe answers whichever challenge the device sends.
+        chosen = Chosen(HTTP_RECIPE, {'username'})
     else:
         return None
     if ('telnet' in chosen.recipe) != telnet:
         raise RecipeError(f'This recipe is for {"telnet" if "telnet" in chosen.recipe else "a web UI"}.')
-    if credential.kind not in ('telnet' if telnet else 'form',):
+    # A stored web login is used as the recipe says; a form one only by form
+    # or wasm steps, as before there was a web kind.
+    if not (credential.kind == 'telnet' if telnet else credential.kind == 'web' or (
+            credential.kind == 'form' and ('form' in chosen.recipe or 'wasm' in chosen.recipe))):
         raise RecipeError(f'A {credential.kind} credential does not use this recipe.')
     missing = set(chosen.recipe.get('credentials') or []) - set(FIELDS)
     if missing:
@@ -749,7 +913,7 @@ def _run_steps(steps, device, creds, secrets, var, where='step', plain=False):
         response, text, new = _send(device, s.get('method', 'GET'), path, headers, body)
         expect = s.get('expect') or {}
         if not _status_ok(expect.get('status'), response.status_code):
-            raise LoginRefused(f'{at}: status {response.status_code}')
+            raise _not_taken(at, response.status_code)
         if expect.get('cookie') and not any(c['name'] == expect['cookie'] for c in device.cookies):
             raise LoginRefused(f'{at}: no cookie {expect["cookie"]}')
         change = where.startswith('rotate')
@@ -973,13 +1137,42 @@ def basic_header(username, secret):
     return 'Basic ' + base64.b64encode(f'{username}:{secret}'.encode()).decode()
 
 
-def sign_in(credential, device, scheme, port):
+def sign_in(credential, device, scheme, port, lazy=False):
     """Sign in to the device; a SignIn, or LoginRefused. The credential's
     secret is dropped before this returns, whatever happens. Errors are
-    worded with every credential value replaced."""
+    worded with every credential value replaced.
+
+    An http or inject recipe sends nothing now (but an http recipe's check):
+    its session keeps the login, sealed, and uses it on each request. So
+    does a form recipe's when `lazy`, for a device that takes the caller's
+    own header and asks for its login only by answering 401."""
     creds, secrets = {}, Secrets({}, set())
     try:
         chosen = choose(credential, scheme, port)
+        if chosen is not None and ('http' in chosen.recipe or 'inject' in chosen.recipe):
+            creds, secrets = _creds(chosen, credential)
+            if 'inject' in chosen.recipe:
+                return SignIn([], auth={'type': 'inject', 'creds': creds,
+                                        'rules': chosen.recipe['inject']})
+            auth = {'type': 'http', 'username': creds.get('username', ''),
+                    'password': creds['password'], 'state': None, 'nonce': None, 'nc': 0}
+            probe = chosen.recipe.get('check')
+            if probe is not None:
+                device.deadline = time.monotonic() + LOGIN_SECONDS
+                response = http_request(device, auth, probe.get('method', 'GET'), probe['path'])
+                if response.status_code >= 500:
+                    raise _not_taken('check', response.status_code)
+                if response.status_code in (401, 403) or not _status_ok(probe.get('status'),
+                                                                        response.status_code):
+                    raise LoginRefused(f'check: status {response.status_code}: the login does not work')
+            return SignIn(device.cookies, auth=auth)
+        if lazy and chosen is not None and 'form' in chosen.recipe:
+            creds, secrets = _creds(chosen, credential)
+            return SignIn([], auth={'type': 'lazy', 'creds': creds, 'recipe': chosen.recipe,
+                                    'public': sorted(chosen.public), 'plain': chosen.plain},
+                          logout=chosen.recipe.get('logout'))
+        if lazy:
+            raise RecipeError('Signing in on a 401 is for form recipes.')
         if credential.kind == 'basic':
             header = basic_header(credential.username, credential.secret)
             response, _, _ = device.request('GET', '/', headers={'Authorization': header})
@@ -995,32 +1188,7 @@ def sign_in(credential, device, scheme, port):
         if chosen is None or 'form' not in chosen.recipe and 'wasm' not in chosen.recipe:
             raise RecipeError(f'A {credential.kind} credential does not sign in to a web UI.')
         creds, secrets = _creds(chosen, credential)
-        device.deadline = time.monotonic() + LOGIN_SECONDS
-        if 'form' in chosen.recipe:
-            cookies, headers, var = _run_form(chosen, device, creds, secrets, plain=chosen.plain)
-        else:
-            cookies, headers, var = _run_wasm(chosen, device, creds, secrets, device.base)
-        if any(secrets.holds(c['value']) for c in cookies) or any(
-                secrets.holds(v) for v in headers.values()) or any(
-                secrets.holds(v) for v in var.values()):
-            raise RecipeError('the session holds a credential; refused')
-        for name in headers:
-            if not _HEADER.match(name) or name.lower() in _FORBIDDEN_HEADERS | {'cookie'}:
-                raise RecipeError(f'the session sets {name}, which a session may not')
-        probe = chosen.recipe.get('check')
-        if probe is not None:
-            record = {'cookies': cookies, 'headers': headers}
-            sent = session_headers(record, probe['path'])
-            saved, device.cookies = device.cookies, []
-            try:
-                response, _, _ = device.request(probe.get('method', 'GET'), probe['path'], headers=sent)
-            finally:
-                device.cookies = saved
-            if not _status_ok(probe.get('status'), response.status_code):
-                raise LoginRefused(f'check: status {response.status_code}: the session does not work')
-        logout = chosen.recipe.get('logout')
-        return SignIn(cookies, headers=headers, logout=logout, var=var if logout else {},
-                      expired=chosen.recipe.get('expired') or {'status': [401]})
+        return _session(chosen, device, creds, secrets)
     except (LoginRefused, RecipeError) as e:
         text = secrets.scrub(str(e))
         for value in sorted((v for v in creds.values() if len(v) >= 4), key=len, reverse=True):
@@ -1028,6 +1196,54 @@ def sign_in(credential, device, scheme, port):
         raise type(e)(text) from None
     finally:
         credential.drop()
+
+
+def sign_in_late(auth, device):
+    """A lazy session's sign-in, now that the device has answered 401: its
+    cookies and headers, or LoginRefused. Errors are worded without the login."""
+    creds = auth['creds']
+    chosen = Chosen(auth['recipe'], set(auth['public']), plain=auth['plain'])
+    secrets = Secrets(creds, chosen.public)
+    try:
+        signed = _session(chosen, device, creds, secrets)
+        return signed.cookies, signed.headers, signed.var
+    except (LoginRefused, RecipeError) as e:
+        text = secrets.scrub(str(e))
+        for value in sorted((v for v in creds.values() if len(v) >= 4), key=len, reverse=True):
+            text = text.replace(value, '[credential]')
+        raise type(e)(text) from None
+
+
+def _session(chosen, device, creds, secrets):
+    """Run a form or wasm recipe, then its check; the SignIn."""
+    device.deadline = time.monotonic() + LOGIN_SECONDS
+    if 'form' in chosen.recipe:
+        cookies, headers, var = _run_form(chosen, device, creds, secrets, plain=chosen.plain)
+    else:
+        cookies, headers, var = _run_wasm(chosen, device, creds, secrets, device.base)
+    if any(secrets.holds(c['value']) for c in cookies) or any(
+            secrets.holds(v) for v in headers.values()) or any(
+            secrets.holds(v) for v in var.values()):
+        raise RecipeError('the session holds a credential; refused')
+    for name in headers:
+        if not _HEADER.match(name) or name.lower() in _FORBIDDEN_HEADERS | {'cookie'}:
+            raise RecipeError(f'the session sets {name}, which a session may not')
+    probe = chosen.recipe.get('check')
+    if probe is not None:
+        record = {'cookies': cookies, 'headers': headers}
+        sent = session_headers(record, probe['path'])
+        saved, device.cookies = device.cookies, []
+        try:
+            response, _, _ = device.request(probe.get('method', 'GET'), probe['path'], headers=sent)
+        finally:
+            device.cookies = saved
+        if response.status_code >= 500:
+            raise _not_taken('check', response.status_code)
+        if not _status_ok(probe.get('status'), response.status_code):
+            raise LoginRefused(f'check: status {response.status_code}: the session does not work')
+    logout = chosen.recipe.get('logout')
+    return SignIn(cookies, headers=headers, logout=logout, var=var if logout else {},
+                  expired=chosen.recipe.get('expired') or {'status': [401]})
 
 
 def session_headers(record, path):
@@ -1100,6 +1316,226 @@ def sign_out(record, device):
     except (requests.RequestException, RecipeError) as e:
         log.info('sign-out failed: %s', type(e).__name__)
         return False
+    return True
+
+
+# ── inject: the login put into each request (login.rs: inject_*) ────────────
+#
+# `creds` is the recipe's credentials and nothing else; what a rule makes is
+# rendered with no captured values. Each takes and gives what the forwarder
+# has: bytes for a body, [(name, value)] for a query, text for Cookie.
+
+def _same_path(a, b):
+    return a.strip('/') == b.strip('/')
+
+
+def _value(template, creds):
+    return render(template, creds, {}, Secrets(creds, set()))
+
+
+def inject_body(body, rules, creds):
+    """A request body with each rule's value between each pair of its markers."""
+    for rule in rules.get('body') or []:
+        if not body:
+            return body
+        start, end = (m.encode() for m in rule['between'])
+        value, out, at = _value(rule['value'], creds).encode(), [], 0
+        while (i := body.find(start, at)) >= 0 and (j := body.find(end, i + len(start))) >= 0:
+            out += [body[at:i + len(start)], value]
+            at = j
+        body = b''.join([*out, body[at:]])
+    return body
+
+
+def inject_query(path, pairs, rules, creds):
+    """The query, with the parameters a rule for this path names set: the first
+    of each takes the value and later ones go; one it lacks goes at the end."""
+    pairs = [list(p) for p in pairs]
+    for rule in rules.get('query') or []:
+        if not _same_path(rule['path'], path):
+            continue
+        for name, template in rule['params'].items():
+            value = _value(template, creds)
+            at = [i for i, p in enumerate(pairs) if p[0] == name]
+            if at:
+                pairs[at[0]][1] = value
+                pairs = [p for i, p in enumerate(pairs) if i not in at[1:]]
+            else:
+                pairs.append([name, value])
+    return [tuple(p) for p in pairs]
+
+
+def inject_cookie(header, rules, creds):
+    """The Cookie header, each cookie a rule's name matches with the rule's
+    value, percent-encoded. None is added."""
+    found = rules.get('cookies') or []
+    if not header or not found:
+        return header
+    out = []
+    for pair in header.split(';'):
+        name, eq, _ = pair.strip().partition('=')
+        rule = next((r for r in found if eq and fnmatchcase(name, r['name'])), None)
+        out.append(f"{name}={quote(_value(rule['value'], creds))}" if rule else pair.strip())
+    return '; '.join(p for p in out if p)
+
+
+def inject_answer(path, body, rules, creds):
+    """A device's answer on a path an answers rule names, with the stored
+    username between its markers shown as the rule's stand-in."""
+    kept = (creds.get('username') or '').encode()
+    for rule in rules.get('answers') or []:
+        if kept and _same_path(rule['path'], path):
+            start, end = (m.encode() for m in rule['between'])
+            body = body.replace(start + kept + end, start + rule['username'].encode() + end)
+    return body
+
+
+def answers_on(path, rules):
+    return any(_same_path(r['path'], path) for r in rules.get('answers') or [])
+
+
+def inject_refused(rules, body):
+    """Whether an answer's whole body is one the recipe says is the login refused."""
+    return body.strip(b' \t\r\n').decode('latin-1') in (rules.get('refused') or [])
+
+
+# ── http: the device's own challenge (login.rs: challenge_answer) ───────────
+#
+# As requests' HTTPDigestAuth builds its answer, so a device sees what it saw
+# from net clients before; the nonce count and cnonce are the caller's.
+
+def _http_list(text):
+    """urllib's parse_http_list: comma-separated, quotes kept, \\ escaping."""
+    out, part, escape, quoted = [], '', False, False
+    for c in text:
+        if escape:
+            part, escape = part + c, False
+        elif quoted:
+            if c == '\\':
+                escape = True
+                continue
+            quoted = c != '"'
+            part += c
+        elif c == ',':
+            out.append(part)
+            part = ''
+        else:
+            quoted = c == '"'
+            part += c
+    if part:
+        out.append(part)
+    return [p.strip() for p in out]
+
+
+def _http_dict(text):
+    out = {}
+    for item in _http_list(text):
+        if '=' not in item:
+            out[item] = None
+            continue
+        name, value = item.split('=', 1)
+        if value[:1] == value[-1:] == '"':
+            value = value[1:-1]
+        out[name] = value
+    return out
+
+
+_DIGEST = re.compile(r'(?i)(?:^|[\s,])digest\s')
+_BASIC = re.compile(r'(?i)(?:^|,)\s*basic(?:\s|$)')
+_HASHES = {'MD5': 'md5', 'MD5-SESS': 'md5', 'SHA': 'sha1', 'SHA-256': 'sha256', 'SHA-512': 'sha512'}
+
+
+def challenge(header):
+    """What a WWW-Authenticate asks for: {'scheme': 'digest', 'chal': {...}},
+    {'scheme': 'basic'}, or None. Digest when it is offered, else Basic."""
+    found = _DIGEST.search(header or '')
+    if found:
+        return {'scheme': 'digest', 'chal': _http_dict(header[found.end():])}
+    if _BASIC.search(header or ''):
+        return {'scheme': 'basic'}
+    return None
+
+
+def stale(header):
+    """A Digest challenge that says only the nonce expired."""
+    return bool(re.search(r'(?i)\bstale\s*=\s*"?true', header or ''))
+
+
+def challenge_answer(state, method, uri, username, password, nc, cnonce):
+    """The Authorization for a challenge, or None when it cannot be answered."""
+    if state['scheme'] == 'basic':
+        return basic_header(username, password)
+    chal = state['chal']
+    realm, nonce = chal.get('realm'), chal.get('nonce')
+    qop, algorithm, opaque = chal.get('qop'), chal.get('algorithm'), chal.get('opaque')
+    name = _HASHES.get((algorithm or 'MD5').upper())
+    if realm is None or nonce is None or name is None:
+        return None
+
+    def h(text):
+        return hashlib.new(name, text.encode()).hexdigest()
+
+    ha1, ha2, count = h(f'{username}:{realm}:{password}'), h(f'{method}:{uri}'), f'{nc:08x}'
+    if (algorithm or '').upper() == 'MD5-SESS':
+        ha1 = h(f'{ha1}:{nonce}:{cnonce}')
+    if not qop:
+        response = h(f'{ha1}:{nonce}:{ha2}')
+    elif qop == 'auth' or 'auth' in qop.split(','):
+        response = h(f'{ha1}:{nonce}:{count}:{cnonce}:auth:{ha2}')
+    else:
+        return None
+    out = f'username="{username}", realm="{realm}", nonce="{nonce}", uri="{uri}", response="{response}"'
+    if opaque:
+        out += f', opaque="{opaque}"'
+    if algorithm:
+        out += f', algorithm="{algorithm}"'
+    if qop:
+        out += f', qop="auth", nc={count}, cnonce="{cnonce}"'
+    return f'Digest {out}'
+
+
+def answer_ahead(auth, method, uri):
+    """For an http session that has learned its device's challenge: the
+    Authorization for the next request, with the nonce count moved on in
+    `auth`. None before the first challenge."""
+    state = auth.get('state')
+    if not state:
+        return None
+    if state['scheme'] == 'digest':
+        nonce = state['chal'].get('nonce')
+        auth['nc'] = auth.get('nc', 0) + 1 if auth.get('nonce') == nonce else 1
+        auth['nonce'] = nonce
+    cnonce = hashlib.sha1(os.urandom(16)).hexdigest()[:16]  # noqa: S324 -- as requests makes it
+    return challenge_answer(state, method, uri, auth['username'], auth['password'],
+                            auth.get('nc', 0), cnonce)
+
+
+def http_request(device, auth, method, path):
+    """A request on an http session's device, for its check: answered ahead
+    once the challenge is known, else once the device has asked."""
+    def send():
+        answer = answer_ahead(auth, method, path)
+        return device.request(method, path, headers={'Authorization': answer} if answer else {})[0]
+
+    response = send()
+    if response.status_code == 401 and learn(auth, response.headers.get('WWW-Authenticate')):
+        response = send()
+        again = response.headers.get('WWW-Authenticate')
+        if response.status_code == 401 and stale(again) and learn(auth, again):
+            response = send()
+    return response
+
+
+def learn(auth, header):
+    """Take a device's challenge into an http session's `auth`; whether it is
+    one gateway-link can answer (not qop auth-int alone, not an algorithm it
+    lacks). answer_ahead starts the nonce count again on a new nonce, and
+    goes on counting on one another request learned first."""
+    state = challenge(header)
+    if state is None or challenge_answer(state, 'GET', '/', auth.get('username', ''),
+                                         auth.get('password', ''), 1, '0') is None:
+        return False
+    auth['state'] = state
     return True
 
 
