@@ -25,7 +25,7 @@ import requests
 
 from . import recipes
 from . import openbao
-from .recipes import LoginRefused, RecipeError
+from .recipes import DeviceFailed, LoginRefused, RecipeError
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ class _As:
 
 def _signs_in(chosen, credential, password, device):
     """A full sign-in with this password, check included: the session's
-    cookies and var, or LoginRefused."""
+    cookies and var, or LoginRefused (DeviceFailed for a 5xx)."""
     creds, secrets = recipes._creds(chosen, _As(credential, password))
     device.deadline = recipes.time.monotonic() + recipes.LOGIN_SECONDS
     cookies, headers, var = recipes._run_form(chosen, device, creds, secrets)
@@ -72,6 +72,8 @@ def _signs_in(chosen, credential, password, device):
     if probe is not None:
         sent = recipes.session_headers({'cookies': cookies, 'headers': headers}, probe['path'])
         response, _, _ = device.request(probe.get('method', 'GET'), probe['path'], headers=sent)
+        if response.status_code >= 500:
+            raise recipes._not_taken('check', response.status_code)
         if not recipes._status_ok(probe.get('status'), response.status_code):
             raise LoginRefused(f'check: status {response.status_code}')
     return {'cookies': cookies, 'headers': headers, 'var': var,
@@ -85,11 +87,13 @@ def _sign_out(session, device):
 
 def _try_sign_in(chosen, credential, password, connect):
     """A full sign-in with this password on a fresh device, signed out
-    again: 'ok', 'refused', or 'unreachable' (no answer, so it says nothing
-    of the password); never an exception."""
+    again: 'ok', 'refused', or 'unreachable' (no answer, or a 5xx, so it
+    says nothing of the password); never an exception."""
     try:
         device = connect()
         session = _signs_in(chosen, credential, password, device)
+    except DeviceFailed:
+        return 'unreachable'
     except LoginRefused:
         return 'refused'
     except Exception:  # noqa: BLE001 -- no connection, no CA, no answer
@@ -221,6 +225,8 @@ def _settle(chosen, credential, vault, stored, old, new, version, connect, why):
 def _after_write(chosen, credential, vault, stored, old, new, version, device, connect):
     try:
         session = _signs_in(chosen, credential, old, device)
+    except DeviceFailed as e:
+        return _rollback(vault, stored, version, f'the device failed while signing in ({e})')
     except LoginRefused as e:
         return _rollback(vault, stored, version, f'the device refused the current password ({e})')
     except Exception as e:  # noqa: BLE001 -- no rotate step has run: the old one stands

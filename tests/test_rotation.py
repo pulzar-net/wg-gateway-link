@@ -16,7 +16,8 @@ and OpenBao stood in for (openbao_live.py has the real one's check-and-set):
   - a write whose answer is lost, or a start event that can't be written,
     leaves the old password current;
   - an error in the first sign-in rolls back even with the device then gone;
-  - a device that stops answering is said to be unreachable, not refusing.
+  - a device that stops answering is said to be unreachable, not refusing;
+  - and so is one that answers the old password with a 5xx.
 
     python tests/test_rotation.py
 """
@@ -77,6 +78,9 @@ class Device(BaseHTTPRequestHandler):
     def do_POST(self):
         form = parse_qs(self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode())
         if self.path == '/login':
+            if (DEVICE['mode'] == 'old-breaks' and form.get('pass') == ['old-pass-1234']
+                    and DEVICE['password'] != 'old-pass-1234'):
+                return self._send(503, b'busy')
             if form.get('user') == ['admin'] and (DEVICE['mode'] == 'any'
                                                   or form.get('pass') == [DEVICE['password']]):
                 sid = secrets.token_hex(8)
@@ -336,6 +340,12 @@ def main():
     answer = rotate()
     check('a device that takes any password is not proved', answer.status_code == 502
           and answer.json()['result'] == 'error' and 'both passwords sign in' in answer.json()['detail']
+          and KV['org-17/hub-admin'][-1]['secret'] == DEVICE['password'], answer.text)
+
+    reset('old-breaks')
+    answer = rotate()
+    check('a 503 to the old password is no proof it is refused', answer.status_code == 502
+          and answer.json()['result'] == 'error' and 'stopped answering' in answer.json()['detail']
           and KV['org-17/hub-admin'][-1]['secret'] == DEVICE['password'], answer.text)
 
     reset()

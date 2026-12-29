@@ -64,7 +64,6 @@ KINDS = ('form', 'wasm', 'telnet', 'http', 'inject')
 # Sessions that keep the device's login, sealed, for their life.
 SEALED = ('http', 'inject', 'lazy')
 MAX_RULES = 16
-# A des-ecb key: 8 printable ASCII characters, none of them : { or }.
 # A cookie name, with * and ? as wildcards.
 _COOKIE_GLOB = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z?-]{1,128}")
 _IDENT = re.compile(r'[a-z_][a-z0-9_]{0,63}')
